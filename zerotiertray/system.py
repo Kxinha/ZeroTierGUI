@@ -14,7 +14,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QProcess, Signal
+from PySide6.QtCore import QObject, QProcess, QTimer, Signal
 
 HELPER_NAME = "zerotier-tray-helper"
 
@@ -57,6 +57,9 @@ class AsyncRun(QObject):
         self._proc.setProcessChannelMode(QProcess.SeparateChannels)
         self._proc.finished.connect(self._finished)
         self._proc.errorOccurred.connect(self._error)
+        self._deadline = QTimer(self)
+        self._deadline.setSingleShot(True)
+        self._deadline.timeout.connect(self._timeout)
         self._program = program
         self._args = args
         self._fired = False
@@ -65,8 +68,7 @@ class AsyncRun(QObject):
         AsyncRun._live.add(self)
         self._proc.start(self._program, self._args)
         if timeout_ms > 0:
-            from PySide6.QtCore import QTimer
-            QTimer.singleShot(timeout_ms, self._timeout)
+            self._deadline.start(timeout_ms)
 
     def _timeout(self) -> None:
         if not self._fired and self._proc.state() != QProcess.NotRunning:
@@ -85,8 +87,10 @@ class AsyncRun(QObject):
         if self._fired:
             return
         self._fired = True
+        self._deadline.stop()
         self.done.emit(code, out, err)
         AsyncRun._live.discard(self)
+        self.deleteLater()
 
 
 def run_async(program: str, args: list[str], callback, parent=None,

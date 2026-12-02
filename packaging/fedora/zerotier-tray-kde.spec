@@ -1,7 +1,7 @@
 %global bin zerotier-tray
 
 Name:           zerotier-tray-kde
-Version:        1.0.5
+Version:        1.1.0
 Release:        1%{?dist}
 Summary:        Unofficial tray icon to run and control ZeroTier One
 
@@ -35,8 +35,7 @@ Everything on screen comes from zerotier-one's own local API on 127.0.0.1.
 The four things that need root - the unit, the boot setting, the firewall and
 the one-time copy of the service auth token - go through a small polkit helper.
 
-26 icon styles including ZeroTier's own logo, 21 animations, a colour and an
-animation per state, and a count badge for how many members are reachable.
+Static tray icon: orange when the service is running and grey when stopped.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -62,8 +61,8 @@ install -Dm 0644 LICENSE %{buildroot}%{_datadir}/licenses/%{name}/LICENSE
 install -Dm 0644 README.md %{buildroot}%{_datadir}/doc/%{name}/README.md
 
 %files
-%license LICENSE
-%doc README.md
+%license %{_datadir}/licenses/%{name}/LICENSE
+%doc %{_datadir}/doc/%{name}/README.md
 %{_bindir}/%{bin}
 %{_libexecdir}/%{bin}-helper
 %{_datadir}/%{name}/
@@ -73,6 +72,9 @@ install -Dm 0644 README.md %{buildroot}%{_datadir}/doc/%{name}/README.md
 %{_datadir}/icons/hicolor/*/apps/%{bin}.*
 
 %changelog
+* Wed Dec 02 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 1.1.0-1
+- Static two-state tray icon and release completed polling jobs
+
 * Wed Sep 23 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 1.0.5-1
 - Runs where the distribution has no PySide6 (Ubuntu 22.04/24.04 and their
   derivatives, Debian 12): a zerotier-tray-kde-pyside6 .deb with the official
