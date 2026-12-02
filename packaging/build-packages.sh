@@ -7,7 +7,7 @@ set -euo pipefail
 
 NAME=zerotier-tray-kde
 BIN=zerotier-tray
-VERSION=1.0.5
+VERSION=1.1.0
 RELEASE=1
 MAINT="Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com>"
 URL="https://github.com/gabrielmf1998/ZeroTier-GUI-KDE"
@@ -99,8 +99,7 @@ Description: $SUMMARY
  The four things that need root - the unit, the boot setting, the firewall and
  the one-time copy of the service auth token - go through a small polkit helper.
  .
- 26 icon styles including ZeroTier's own logo, 21 animations, a colour and an
- animation per state, and a count badge for how many members are reachable.
+ Static tray icon: orange when the service is running and grey when stopped.
 CONTROL
     dpkg-deb --root-owner-group --build "$DEB" "$DIST/${NAME}_${VERSION}-${RELEASE}_all.deb" >/dev/null
 

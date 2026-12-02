@@ -5,7 +5,8 @@ address you were given, watch who else is on it and how far away they are, flip
 the per-network switches, start the service and open its ports — without a
 terminal. Built for KDE Plasma, works anywhere there is a tray.
 
-![States](docs/states.png)
+The tray icon is static. Orange means the service is running. Grey means it is stopped.
+The menu and tooltip show network and authorization details.
 
 > **Not affiliated with ZeroTier, Inc.** — an independent front end, not made,
 > endorsed or supported by them. ZeroTier is their trademark; the mark appears
@@ -24,10 +25,10 @@ starts it. The same line upgrades an existing install. Or take a package from
 
 | Distro | Command |
 |---|---|
-| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.0.5-1.fc46.noarch.rpm` |
-| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.0.5-1-any.pkg.tar.zst` |
-| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.0.5-1_all.deb` |
-| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.0.5-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
+| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.1.0-1.noarch.rpm` |
+| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.1.0-1-any.pkg.tar.zst` |
+| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.1.0-1_all.deb` |
+| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.1.0-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
 | anything else | `chmod +x ZeroTier-Tray-KDE-x86_64.AppImage && ./ZeroTier-Tray-KDE-x86_64.AppImage` |
 
 Needs `python3`, `PySide6`, `polkit` and `zerotier-one`. That last one is a hard
@@ -63,20 +64,6 @@ Right-click the icon:
 Everything on screen comes from `zerotier-one`'s own API on `127.0.0.1`. The
 only request that ever leaves the machine is **Check for updates**, and only
 when you press it.
-
-## Choosing how it looks
-
-26 icon styles and 21 animations, a colour and an animation per state — and you
-pick them by looking, not by reading a dropdown. Every shape is drawn by the
-same painter the tray uses; every animation is actually moving. All nine states
-sit above the tabs, exactly as the tray will draw them.
-
-![Appearance](docs/appearance.png)
-
-Two of the styles are ZeroTier's own mark. Upstream says it plainly in
-`artwork/logo.html` — *"Yes, our logo is a Unicode character."* — U+23C1 ⏁ on
-`#ffb354`, drawn here as geometry so it needs no font. The other 24 carry no
-ZeroTier branding at all.
 
 ## Who else is on the network
 
@@ -125,7 +112,7 @@ next restart.
   shows it at the cursor too; on Wayland a client cannot place a menu of its
   own there, so a left click opens the settings window instead.
 - **Launching it again** while it runs opens the running one's window, so it is
-  reachable even with the icon hidden.
+  reachable directly from the app launcher.
 - **Stopping the service.** `zerotier-one` sometimes dies with `SIGSEGV` on its
   way down. The daemon does stop, so the helper clears the failed state — but
   only for a death by signal or timeout. A unit that failed to *start* stays

@@ -1,12 +1,11 @@
-"""The tray icon itself: menu, tooltip, animation loop and notifications."""
+"""The tray icon itself: menu, tooltip and notifications."""
 
 from __future__ import annotations
 
 import getpass
-from dataclasses import astuple
 
 from PySide6.QtCore import QObject, QTimer, QUrl, Qt
-from PySide6.QtGui import QAction, QActionGroup, QCursor, QDesktopServices, QGuiApplication
+from PySide6.QtGui import QAction, QCursor, QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
     QApplication,
     QInputDialog,
@@ -59,7 +58,6 @@ class ZeroTierTray(QObject):
         self.updates = updates.UpdateChecker(self)
         self.settings_dialog = None
 
-        self.phase = 0.0
         self._pending = ""
         self._no_tray = False
         self._scan_mine = False
@@ -91,12 +89,10 @@ class ZeroTierTray(QObject):
 
         # What was last handed to the panel, so an unchanged icon or tooltip is
         # not re-sent - each one is a D-Bus signal and a pixmap fetch.
-        self._icon_key: tuple | None = None
+        self._icon_running: bool | None = None
         self._tooltip_text: str | None = None
-        self._ctx_cache: icons.RenderCtx | None = None
 
         self.tray = QSystemTrayIcon(parent)
-        self.tray.setIcon(icons.app_icon())
         self.tray.activated.connect(self._on_activated)
 
         self.menu = QMenu()
@@ -107,9 +103,6 @@ class ZeroTierTray(QObject):
         # it arrived - and a click is the one close every host reports.
         self.menu.triggered.connect(lambda _a: self._menu_about_to_hide())
 
-        self.anim = QTimer(self)
-        self.anim.timeout.connect(self._tick)
-
         monitor.changed.connect(self.refresh)
         monitor.stateChanged.connect(self._on_state)
         monitor.networksChanged.connect(self._on_networks)
@@ -118,8 +111,6 @@ class ZeroTierTray(QObject):
         monitor.watch_privileged(self.priv)
         monitor.scanner.finished.connect(self._scan_done)
 
-        self.apply_settings()
-        self.rebuild_menu()
         self.refresh()
 
     # ------------------------------------------------------------------ setup
@@ -190,96 +181,15 @@ class ZeroTierTray(QObject):
             self.open_settings()
 
     def apply_settings(self) -> None:
-        fps = max(1, min(60, int(self.cfg.get("animation_fps", 20))))
-        self.anim.setInterval(int(1000 / fps))
         self.monitor.reload_intervals()
-        self._restart_anim_if_needed()
         self.refresh()
-
-    def _current_animation(self) -> str:
-        state = self.monitor.state()
-        anim = self.cfg.animation_for(state)
-        if anim == "none":
-            return "none"
-        if state in ("connected", "online", "stopped") and \
-                not self.cfg.get("animate_when_idle", True):
-            return "none"
-        return anim
-
-    def _restart_anim_if_needed(self) -> None:
-        if self._current_animation() == "none":
-            self.anim.stop()
-            self.phase = 0.0
-        elif not self.anim.isActive():
-            self.anim.start()
-
-    def _tick(self) -> None:
-        fps = max(1, min(60, int(self.cfg.get("animation_fps", 20))))
-        speed = max(0.1, min(4.0, float(self.cfg.get("animation_speed", 1.0))))
-        self.phase = (self.phase + speed / (fps * 2.0)) % 1.0
-        self._paint()
-
-    # ------------------------------------------------------------------ paint
-    def _ctx(self) -> icons.RenderCtx:
-        """The render context, worked out once per change rather than per frame."""
-        if self._ctx_cache is None:
-            self._ctx_cache = self._build_ctx(self.monitor.snapshot())
-        return self._ctx_cache
-
-    def _build_ctx(self, snap: dict) -> icons.RenderCtx:
-        style = str(self.cfg.get("icon_style", "zerotier"))
-        source = str(self.cfg.get("badge_source", "members"))
-        count = snap["member_count"] if source == "members" else snap["network_count"]
-
-        badge = bool(self.cfg.get("show_badge", False))
-        if count == 0 and not self.cfg.get("badge_when_zero", False):
-            badge = False
-        if not snap["running"]:
-            badge = False
-
-        dot = ""
-        if style in icons.FIXED_BRAND_STYLES and self.cfg.get("state_dot", True):
-            dot = self.cfg.color_for(snap["state"])
-
-        return icons.RenderCtx(
-            members=snap["member_count"],
-            networks=snap["network_count"],
-            thickness=float(self.cfg.get("icon_thickness", 1.0)),
-            padding=float(self.cfg.get("icon_padding", 0.04)),
-            scale=float(self.cfg.get("icon_scale", 1.12)),
-            badge=badge,
-            badge_text=str(count),
-            badge_style=str(self.cfg.get("badge_style", "circle")),
-            badge_position=str(self.cfg.get("badge_position", "br")),
-            badge_color=str(self.cfg.get("badge_color", "#0d1117")),
-            badge_text_color=str(self.cfg.get("badge_text_color", "#ffffff")),
-            state_dot=dot,
-        )
-
-    def _paint(self) -> None:
-        state = self.monitor.state()
-        style = str(self.cfg.get("icon_style", "zerotier"))
-        color = self.cfg.color_for(state)
-        animation = self._current_animation()
-        phase = self.phase if animation != "none" else 0.0
-        ctx = self._ctx()
-        # Every setIcon is a NewIcon signal and a full pixmap fetch by the
-        # panel. Resting, the icon does not change, so do not say it did.
-        key = (style, color, animation, phase, astuple(ctx))
-        if key == self._icon_key:
-            return
-        self._icon_key = key
-        self.tray.setIcon(icons.render_icon(style, color, animation, phase, ctx))
 
     def refresh(self) -> None:
         snap = self.monitor.snapshot()
-        if self.cfg.get("hide_when_stopped", False) and snap["state"] == "stopped":
-            self.tray.hide()
-        elif not self.tray.isVisible():
-            self.tray.show()
-        self._ctx_cache = self._build_ctx(snap)
-        self._restart_anim_if_needed()
-        self._paint()
+        running = snap["running"]
+        if running != self._icon_running:
+            self._icon_running = running
+            self.tray.setIcon(icons.service_icon(running))
         tooltip = self._tooltip(snap)
         if tooltip != self._tooltip_text:
             self._tooltip_text = tooltip
@@ -513,18 +423,6 @@ class ZeroTierTray(QObject):
 
         # ---- appearance and the rest ----------------------------------
         m.addSeparator()
-        style_menu = self._submenu(m, "Icon")
-        group = QActionGroup(style_menu)
-        group.setExclusive(True)
-        for key, label in icons.ICON_STYLES:
-            act = QAction(label, style_menu)
-            act.setCheckable(True)
-            act.triggered.connect(lambda _c=False, k=key: self._set_style(k))
-            group.addAction(act)
-            style_menu.addAction(act)
-            self._live_items.append(lambda _s, a=act, k=key: a.setChecked(
-                k == str(self.cfg.get("icon_style", "zerotier"))))
-
         quiet = self._live(m, lambda a, s: a.setChecked(
             not self.cfg.get("notifications_enabled", True)), checkable=True)
         quiet.setText("Silence notifications")
@@ -698,11 +596,6 @@ class ZeroTierTray(QObject):
         if self.settings_dialog is not None:
             self.settings_dialog.notifications_enabled.setChecked(not quiet)
 
-    def _set_style(self, key: str) -> None:
-        self.cfg["icon_style"] = key
-        self.cfg.save()
-        self.refresh()
-
     def _join(self) -> None:
         nwid, ok = QInputDialog.getText(
             None, f"{APP_NAME} - join a network",
@@ -856,9 +749,7 @@ class ZeroTierTray(QObject):
         box = QMessageBox(QMessageBox.NoIcon, f"{APP_NAME} - update", "")
         box.setWindowIcon(icons.app_icon())
         box.setTextFormat(Qt.RichText)
-        box.setIconPixmap(icons.render_pixmap(
-            64, "zerotier_logo", icons.ZT_ORANGE, "none", 0.0,
-            icons.RenderCtx(padding=0.02)))
+        box.setIconPixmap(icons.app_icon().pixmap(64))
         box.setText(
             f"<b>ZeroTier Tray {version} is out.</b><br>"
             f"You are running {__version__}.<br><br>"
@@ -911,7 +802,8 @@ class ZeroTierTray(QObject):
                                                  self.priv, self.updates)
             self.settings_dialog.applied.connect(self._on_settings_applied)
             self.settings_dialog.finished.connect(self._settings_closed)
-        self.settings_dialog.load_from_config()
+        else:
+            self.settings_dialog.load_from_config()
         self.settings_dialog.show()
         self.settings_dialog.raise_()
         self.settings_dialog.activateWindow()
@@ -929,9 +821,7 @@ class ZeroTierTray(QObject):
         box = QMessageBox(QMessageBox.NoIcon, f"About {APP_NAME}", "")
         box.setWindowIcon(icons.app_icon())
         box.setTextFormat(Qt.RichText)
-        box.setIconPixmap(icons.render_pixmap(
-            72, "zerotier_logo", icons.ZT_ORANGE, "none", 0.0,
-            icons.RenderCtx(padding=0.02)))
+        box.setIconPixmap(icons.app_icon().pixmap(72))
         box.setText(
             f"<b>{APP_NAME}</b> {__version__}<br><br>"
             "A tray icon for ZeroTier One. Join and leave networks, see the "

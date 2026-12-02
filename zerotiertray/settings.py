@@ -4,19 +4,14 @@ from __future__ import annotations
 
 import getpass
 
-from PySide6.QtCore import QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFontMetrics, QIcon, QPainter
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDialog,
     QDialogButtonBox,
-    QDoubleSpinBox,
     QFormLayout,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -29,166 +24,13 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTableWidget,
     QTableWidgetItem,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import autostart, icons, updates, zt
 from . import __version__
-from .config import APP_NAME, COLOR_PRESETS, STATES
-
-PREVIEW_PX = 40
-
-
-class ColorButton(QPushButton):
-    """A swatch that opens a colour picker."""
-
-    changed = Signal(str)
-
-    def __init__(self, color: str, parent=None) -> None:
-        super().__init__(parent)
-        self._color = color
-        self.setFixedSize(46, 24)
-        self.clicked.connect(self._pick)
-        self._refresh()
-
-    def color(self) -> str:
-        return self._color
-
-    def set_color(self, color: str) -> None:
-        self._color = color
-        self._refresh()
-
-    def _refresh(self) -> None:
-        c = QColor(self._color)
-        text = "#000000" if c.lightnessF() > 0.55 else "#ffffff"
-        self.setStyleSheet(
-            f"background-color:{self._color}; color:{text};"
-            "border:1px solid rgba(128,128,128,0.6); border-radius:4px;"
-            "font-size:10px; font-family:monospace;")
-        self.setText(self._color.lstrip("#").upper())
-
-    def _pick(self) -> None:
-        c = QColorDialog.getColor(QColor(self._color), self, "Pick a colour")
-        if c.isValid():
-            self.set_color(c.name())
-            self.changed.emit(self._color)
-
-
-class StatePreview(QLabel):
-    """One animated swatch showing exactly what the tray will look like."""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setFixedSize(PREVIEW_PX + 6, PREVIEW_PX + 6)
-        self.setAlignment(Qt.AlignCenter)
-        self.style_key = "zerotier"
-        self.color = "#ffb354"
-        self.animation = "none"
-        self.ctx = icons.RenderCtx()
-
-    def paint(self, phase: float) -> None:
-        self.setPixmap(icons.render_pixmap(PREVIEW_PX, self.style_key, self.color,
-                                           self.animation, phase, self.ctx))
-
-
-TILE_PX = 40
-TILE_W = 92
-
-
-class GalleryTile(QToolButton):
-    """One clickable, live-rendered option in a gallery.
-
-    Fixed width so the grid stays square whatever the label says, and the full
-    name goes in the tooltip when it has to be elided.
-    """
-
-    def __init__(self, key: str, label: str, parent=None) -> None:
-        super().__init__(parent)
-        self.key = key
-        self.full_label = label
-        self.setCheckable(True)
-        self.setAutoRaise(True)
-        self.setToolTip(label)
-        self.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
-        self.setIconSize(QSize(TILE_PX, TILE_PX))
-        self.setFixedWidth(TILE_W)
-        font = self.font()
-        font.setPointSizeF(max(7.0, font.pointSizeF() - 1.0))
-        self.setFont(font)
-        self.setText(QFontMetrics(font).elidedText(label, Qt.ElideRight, TILE_W - 8))
-
-
-class Gallery(QWidget):
-    """A grid of options you pick by looking at them rather than by name."""
-
-    picked = Signal(str)
-
-    def __init__(self, entries, columns: int, parent=None) -> None:
-        super().__init__(parent)
-        self.tiles: dict[str, GalleryTile] = {}
-        self._group = QButtonGroup(self)
-        self._group.setExclusive(True)
-        grid = QGridLayout(self)
-        grid.setSpacing(2)
-        grid.setContentsMargins(0, 0, 0, 0)
-        for i, (key, label) in enumerate(entries):
-            tile = GalleryTile(key, label)
-            tile.clicked.connect(lambda _c=False, k=key: self.picked.emit(k))
-            self._group.addButton(tile)
-            self.tiles[key] = tile
-            grid.addWidget(tile, i // columns, i % columns)
-
-    def current(self) -> str:
-        for key, tile in self.tiles.items():
-            if tile.isChecked():
-                return key
-        return next(iter(self.tiles), "")
-
-    def set_current(self, key: str | None) -> None:
-        """None leaves nothing checked.
-
-        An exclusive QButtonGroup refuses to let its last checked button go, so
-        clearing has to happen with exclusivity off - otherwise a gallery whose
-        options disagree would sit there claiming they all match the first one.
-        """
-        self._group.setExclusive(False)
-        for candidate, tile in self.tiles.items():
-            tile.setChecked(candidate == key)
-        self._group.setExclusive(True)
-
-    def repaint_tiles(self, render) -> None:
-        """render(key) -> QPixmap, called for every tile."""
-        for key, tile in self.tiles.items():
-            tile.setIcon(QIcon(render(key)))
-
-
-class StateStrip(QWidget):
-    """Every state at once, drawn exactly the way the tray draws it."""
-
-    def __init__(self, dialog, parent=None) -> None:
-        super().__init__(parent)
-        self.dialog = dialog
-        self.phase = 0.0
-        self.setMinimumHeight(78)
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        size = 44
-        step = self.width() / max(1, len(STATES))
-        metrics = QFontMetrics(self.font())
-        for i, (key, label) in enumerate(STATES):
-            pixmap = self.dialog.render_state(key, size, self.phase)
-            painter.drawPixmap(int(step * i + step / 2 - size / 2), 4, pixmap)
-            painter.setPen(QColor(140, 140, 140))
-            painter.drawText(
-                QRectF(step * i, size + 8, step, 20),
-                Qt.AlignHCenter | Qt.AlignTop,
-                metrics.elidedText(label, Qt.ElideRight, int(step) - 4))
-        painter.end()
-
+from .config import APP_NAME
 
 def _scroll(inner: QWidget) -> QScrollArea:
     area = QScrollArea()
@@ -218,15 +60,7 @@ class SettingsDialog(QDialog):
         self.setWindowIcon(icons.app_icon())
         self.resize(880, 720)
 
-        self._phase = 0.0
-        self._previews: dict[str, StatePreview] = {}
-        self._color_buttons: dict[str, ColorButton] = {}
-        self._anim_combos: dict[str, QComboBox] = {}
-
-        self.strip = StateStrip(self)
         self.tabs = tabs = QTabWidget(self)
-        tabs.addTab(self._build_appearance(), "Appearance")
-        tabs.addTab(self._build_states(), "States")
         tabs.addTab(self._build_networks(), "Networks")
         tabs.addTab(self._build_members(), "Members")
         tabs.addTab(self._build_behaviour(), "Behaviour")
@@ -242,220 +76,18 @@ class SettingsDialog(QDialog):
         buttons.button(QDialogButtonBox.RestoreDefaults).clicked.connect(self._restore)
 
         root = QVBoxLayout(self)
-        root.addWidget(self.strip)
         root.addWidget(tabs)
         root.addWidget(buttons)
-
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self._animate)
-        self._timer.start(50)
-
-        self._live = QTimer(self)
-        self._live.timeout.connect(self._refresh_live)
-        self._live.start(2500)
 
         monitor.changed.connect(self._refresh_live)
         monitor.scanner.finished.connect(self._scan_done)
         self._table_rows: dict[int, list] = {}
         self.load_from_config()
 
-    # ------------------------------------------------------------ appearance
-    def _build_appearance(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self._refresh_live()
 
-        picker = QGroupBox("Icon")
-        pick_lay = QVBoxLayout(picker)
-        self.style_gallery = Gallery(icons.ICON_STYLES, columns=7)
-        self.style_gallery.picked.connect(lambda _k: self._sync_previews())
-        pick_lay.addWidget(self.style_gallery)
-        pick_lay.addWidget(_hint(
-            "Every shape, drawn by the same painter the tray uses, at the "
-            "colour of the Connected state. Click one."))
-        lay.addWidget(picker)
-
-        motion = QGroupBox("Motion")
-        motion_lay = QVBoxLayout(motion)
-        self.anim_gallery = Gallery(icons.ANIMATIONS, columns=7)
-        self.anim_gallery.picked.connect(self._pick_animation_for_all)
-        motion_lay.addWidget(self.anim_gallery)
-        motion_lay.addWidget(_hint(
-            "These are moving right now, in the shape you picked. Clicking one "
-            "gives it to <b>every</b> state — the States tab sets them one by "
-            "one, which is where a different animation per state is worth it."))
-        lay.addWidget(motion)
-
-        shape = QGroupBox("Shape")
-        form = QFormLayout(shape)
-
-        self.thickness = QDoubleSpinBox()
-        self.thickness.setRange(0.4, 2.5)
-        self.thickness.setSingleStep(0.05)
-        self.thickness.valueChanged.connect(self._sync_previews)
-        form.addRow("Stroke weight", self.thickness)
-
-        self.padding = QDoubleSpinBox()
-        self.padding.setRange(0.0, 0.30)
-        self.padding.setSingleStep(0.01)
-        self.padding.valueChanged.connect(self._sync_previews)
-        form.addRow("Inner margin", self.padding)
-
-        self.scale = QDoubleSpinBox()
-        self.scale.setRange(0.6, 1.6)
-        self.scale.setSingleStep(0.02)
-        self.scale.valueChanged.connect(self._sync_previews)
-        form.addRow("Fill of the tray cell", self.scale)
-
-        self.state_dot = QCheckBox(
-            "Corner dot for the state when the icon keeps ZeroTier's colours")
-        self.state_dot.toggled.connect(self._sync_previews)
-        form.addRow("", self.state_dot)
-        form.addRow("", _hint(
-            "\"ZeroTier logo (official colours)\" is the upstream mark: an orange "
-            "tile with the ⏁ glyph. It never changes colour, so the corner dot is "
-            "what tells you the state."))
-        lay.addWidget(shape)
-
-        colour = QGroupBox("Colour")
-        cform = QFormLayout(colour)
-        self.monochrome = QCheckBox("Use one colour for every state")
-        self.monochrome.toggled.connect(self._sync_previews)
-        cform.addRow("", self.monochrome)
-        self.mono_color = ColorButton("#c9d1d9")
-        self.mono_color.changed.connect(lambda _c: self._sync_previews())
-        cform.addRow("That colour", self.mono_color)
-        lay.addWidget(colour)
-
-        badge = QGroupBox("Count badge")
-        bform = QFormLayout(badge)
-        self.show_badge = QCheckBox("Show a number on the icon")
-        self.show_badge.toggled.connect(self._sync_previews)
-        bform.addRow("", self.show_badge)
-
-        self.badge_source = QComboBox()
-        self.badge_source.addItem("Reachable members", "members")
-        self.badge_source.addItem("Joined networks", "networks")
-        self.badge_source.currentIndexChanged.connect(self._sync_previews)
-        bform.addRow("Count", self.badge_source)
-
-        self.badge_style = QComboBox()
-        for key, label in icons.BADGE_STYLES:
-            self.badge_style.addItem(label, key)
-        self.badge_style.currentIndexChanged.connect(self._sync_previews)
-        bform.addRow("Badge shape", self.badge_style)
-
-        self.badge_position = QComboBox()
-        for key, label in icons.BADGE_POSITIONS:
-            self.badge_position.addItem(label, key)
-        self.badge_position.currentIndexChanged.connect(self._sync_previews)
-        bform.addRow("Corner", self.badge_position)
-
-        self.badge_when_zero = QCheckBox("Show it when the count is zero")
-        self.badge_when_zero.toggled.connect(self._sync_previews)
-        bform.addRow("", self.badge_when_zero)
-
-        self.badge_color = ColorButton("#0d1117")
-        self.badge_color.changed.connect(lambda _c: self._sync_previews())
-        bform.addRow("Badge background", self.badge_color)
-        self.badge_text_color = ColorButton("#ffffff")
-        self.badge_text_color.changed.connect(lambda _c: self._sync_previews())
-        bform.addRow("Badge text", self.badge_text_color)
-        lay.addWidget(badge)
-
-        motion = QGroupBox("Motion")
-        mform = QFormLayout(motion)
-        self.anim_speed = QDoubleSpinBox()
-        self.anim_speed.setRange(0.25, 3.0)
-        self.anim_speed.setSingleStep(0.05)
-        mform.addRow("Animation speed", self.anim_speed)
-        self.anim_fps = QSpinBox()
-        self.anim_fps.setRange(5, 60)
-        self.anim_fps.setSuffix(" fps")
-        mform.addRow("Redraw rate", self.anim_fps)
-        self.animate_idle = QCheckBox(
-            "Keep animating in the resting states (connected, online, stopped)")
-        mform.addRow("", self.animate_idle)
-        lay.addWidget(motion)
-
-        lay.addStretch(1)
-        return _scroll(page)
-
-    # ---------------------------------------------------------------- states
-    def _build_states(self) -> QWidget:
-        page = QWidget()
-        lay = QVBoxLayout(page)
-        lay.addWidget(_hint(
-            "A colour and an animation for every state the icon can be in. "
-            "The swatch beside each row is the real renderer, at tray size."))
-
-        preset_row = QHBoxLayout()
-        preset_row.addWidget(QLabel("Colour preset"))
-        self.preset_combo = QComboBox()
-        self.preset_combo.addItem("(keep my colours)", "")
-        for name in COLOR_PRESETS:
-            self.preset_combo.addItem(name, name)
-        self.preset_combo.currentIndexChanged.connect(self._apply_preset)
-        preset_row.addWidget(self.preset_combo, 1)
-
-        preset_row.addWidget(QLabel("Set every animation to"))
-        self.bulk_anim = QComboBox()
-        self.bulk_anim.addItem("(leave them alone)", "")
-        for key, label in icons.ANIMATIONS:
-            self.bulk_anim.addItem(label, key)
-        self.bulk_anim.currentIndexChanged.connect(self._bulk_animation)
-        preset_row.addWidget(self.bulk_anim, 1)
-        lay.addLayout(preset_row)
-
-        grid_box = QGroupBox("Per state")
-        grid = QGridLayout(grid_box)
-        grid.addWidget(QLabel("<b>State</b>"), 0, 0)
-        grid.addWidget(QLabel("<b>Colour</b>"), 0, 1)
-        grid.addWidget(QLabel("<b>Animation</b>"), 0, 2)
-        grid.addWidget(QLabel("<b>Preview</b>"), 0, 3)
-        for row, (key, label) in enumerate(STATES, start=1):
-            grid.addWidget(QLabel(label), row, 0)
-
-            btn = ColorButton(self.cfg.color_for(key))
-            btn.changed.connect(lambda _c, k=key: self._sync_previews())
-            self._color_buttons[key] = btn
-            grid.addWidget(btn, row, 1)
-
-            combo = QComboBox()
-            for akey, alabel in icons.ANIMATIONS:
-                combo.addItem(alabel, akey)
-            combo.currentIndexChanged.connect(lambda _i: self._sync_previews())
-            self._anim_combos[key] = combo
-            grid.addWidget(combo, row, 2)
-
-            prev = StatePreview()
-            self._previews[key] = prev
-            grid.addWidget(prev, row, 3)
-        grid.setColumnStretch(2, 1)
-        lay.addWidget(grid_box)
-        lay.addStretch(1)
-        return _scroll(page)
-
-    def _bulk_animation(self) -> None:
-        key = self.bulk_anim.currentData()
-        if not key:
-            return
-        for combo in self._anim_combos.values():
-            _set_data(combo, key)
-        self.bulk_anim.blockSignals(True)
-        self.bulk_anim.setCurrentIndex(0)
-        self.bulk_anim.blockSignals(False)
-        self._sync_previews()
-
-    def _apply_preset(self, _index: int) -> None:
-        name = self.preset_combo.currentData()
-        if not name:
-            return
-        for key, value in COLOR_PRESETS[name].items():
-            if key in self._color_buttons:
-                self._color_buttons[key].set_color(value)
-        self._sync_previews()
-
-    # -------------------------------------------------------------- networks
     def _build_networks(self) -> QWidget:
         page = QWidget()
         lay = QVBoxLayout(page)
@@ -659,8 +291,6 @@ class SettingsDialog(QDialog):
         form.addRow("", self.show_addresses)
         self.tooltip_details = QCheckBox("Put the whole status in the tooltip")
         form.addRow("", self.tooltip_details)
-        self.hide_when_stopped = QCheckBox("Hide the icon while ZeroTier is stopped")
-        form.addRow("", self.hide_when_stopped)
         self.tray_autostart = QCheckBox("Start this tray when I log in")
         form.addRow("", self.tray_autostart)
         self.start_service_with_tray = QCheckBox(
@@ -936,31 +566,6 @@ class SettingsDialog(QDialog):
     # ------------------------------------------------------------ load/save
     def load_from_config(self) -> None:
         cfg = self.cfg
-        self.style_gallery.set_current(str(cfg.get("icon_style")))
-        self.thickness.setValue(float(cfg.get("icon_thickness", 1.0)))
-        self.padding.setValue(float(cfg.get("icon_padding", 0.04)))
-        self.scale.setValue(float(cfg.get("icon_scale", 1.12)))
-        self.state_dot.setChecked(bool(cfg.get("state_dot", True)))
-        self.monochrome.setChecked(bool(cfg.get("monochrome", False)))
-        self.mono_color.set_color(str(cfg.get("monochrome_color", "#c9d1d9")))
-
-        self.show_badge.setChecked(bool(cfg.get("show_badge", False)))
-        _set_data(self.badge_source, cfg.get("badge_source"))
-        _set_data(self.badge_style, cfg.get("badge_style"))
-        _set_data(self.badge_position, cfg.get("badge_position"))
-        self.badge_when_zero.setChecked(bool(cfg.get("badge_when_zero", False)))
-        self.badge_color.set_color(str(cfg.get("badge_color", "#0d1117")))
-        self.badge_text_color.set_color(str(cfg.get("badge_text_color", "#ffffff")))
-
-        self.anim_speed.setValue(float(cfg.get("animation_speed", 1.0)))
-        self.anim_fps.setValue(int(cfg.get("animation_fps", 20)))
-        self.animate_idle.setChecked(bool(cfg.get("animate_when_idle", True)))
-
-        for key, _ in STATES:
-            self._color_buttons[key].set_color(cfg.color_for(key))
-            _set_data(self._anim_combos[key], cfg.animation_for(key))
-        self._sync_anim_gallery()
-
         self.show_roots.setChecked(bool(cfg.get("show_roots", False)))
         self.resolve_ips.setChecked(bool(cfg.get("resolve_member_ips", True)))
         self.member_limit.setValue(int(cfg.get("member_limit", 24)))
@@ -968,7 +573,6 @@ class SettingsDialog(QDialog):
         _set_data(self.click_action, cfg.get("click_action"))
         self.show_addresses.setChecked(bool(cfg.get("show_addresses_in_menu", True)))
         self.tooltip_details.setChecked(bool(cfg.get("tooltip_details", True)))
-        self.hide_when_stopped.setChecked(bool(cfg.get("hide_when_stopped", False)))
         self.tray_autostart.setChecked(autostart.is_enabled())
         self.start_service_with_tray.setChecked(
             bool(cfg.get("start_service_with_tray", False)))
@@ -987,7 +591,6 @@ class SettingsDialog(QDialog):
         self.service_poll.setValue(int(cfg.get("service_poll_ms", 4000)))
 
         self._load_zones()
-        self._sync_previews()
         self._refresh_live()
 
     def _load_zones(self, want: str | None = None) -> None:
@@ -1010,30 +613,7 @@ class SettingsDialog(QDialog):
         self.fw_zone.blockSignals(False)
 
     def _collect(self) -> dict:
-        colors = {k: b.color() for k, b in self._color_buttons.items()}
-        anims = {k: c.currentData() for k, c in self._anim_combos.items()}
         return {
-            "icon_style": self.style_gallery.current(),
-            "icon_thickness": self.thickness.value(),
-            "icon_padding": self.padding.value(),
-            "icon_scale": self.scale.value(),
-            "state_dot": self.state_dot.isChecked(),
-            "monochrome": self.monochrome.isChecked(),
-            "monochrome_color": self.mono_color.color(),
-            "colors": colors,
-            "animations": anims,
-            "animation_speed": self.anim_speed.value(),
-            "animation_fps": self.anim_fps.value(),
-            "animate_when_idle": self.animate_idle.isChecked(),
-
-            "show_badge": self.show_badge.isChecked(),
-            "badge_source": self.badge_source.currentData(),
-            "badge_style": self.badge_style.currentData(),
-            "badge_position": self.badge_position.currentData(),
-            "badge_when_zero": self.badge_when_zero.isChecked(),
-            "badge_color": self.badge_color.color(),
-            "badge_text_color": self.badge_text_color.color(),
-
             "show_roots": self.show_roots.isChecked(),
             "resolve_member_ips": self.resolve_ips.isChecked(),
             "member_limit": self.member_limit.value(),
@@ -1041,7 +621,6 @@ class SettingsDialog(QDialog):
             "click_action": self.click_action.currentData(),
             "show_addresses_in_menu": self.show_addresses.isChecked(),
             "tooltip_details": self.tooltip_details.isChecked(),
-            "hide_when_stopped": self.hide_when_stopped.isChecked(),
             "start_service_with_tray": self.start_service_with_tray.isChecked(),
             "confirm_stop": self.confirm_stop.isChecked(),
             "confirm_leave": self.confirm_leave.isChecked(),
@@ -1229,109 +808,6 @@ class SettingsDialog(QDialog):
                 label,
             ])
         self._fill_table(self.member_table, values)
-
-    # -------------------------------------------------------------- previews
-    def _sync_anim_gallery(self) -> None:
-        """Tick a motion tile only when every state agrees on it.
-
-        States are free to differ, and usually do, so "none of them" is a real
-        answer here - showing one ticked would claim a uniformity that is not
-        there.
-        """
-        chosen = {c.currentData() for c in self._anim_combos.values()}
-        self.anim_gallery.set_current(chosen.pop() if len(chosen) == 1 else None)
-
-    def _sync_previews(self) -> None:
-        self._sync_anim_gallery()
-        self._repaint_galleries()
-        style = self.style_gallery.current() or "zerotier"
-        mono = self.monochrome.isChecked()
-        ctx = icons.RenderCtx(
-            members=3,
-            networks=1,
-            thickness=self.thickness.value(),
-            padding=self.padding.value(),
-            scale=self.scale.value(),
-            badge=self.show_badge.isChecked(),
-            badge_text="3",
-            badge_style=self.badge_style.currentData() or "circle",
-            badge_position=self.badge_position.currentData() or "br",
-            badge_color=self.badge_color.color(),
-            badge_text_color=self.badge_text_color.color(),
-        )
-        for key, prev in self._previews.items():
-            prev.style_key = style
-            prev.color = (self.mono_color.color() if mono
-                          else self._color_buttons[key].color())
-            prev.animation = self._anim_combos[key].currentData() or "none"
-            dot = ""
-            if style in icons.FIXED_BRAND_STYLES and self.state_dot.isChecked():
-                dot = prev.color
-            prev.ctx = icons.RenderCtx(**{**ctx.__dict__, "state_dot": dot})
-
-    # ------------------------------------------------------- live galleries
-    def _base_ctx(self) -> icons.RenderCtx:
-        """The geometry every preview shares, so they are all comparable."""
-        return icons.RenderCtx(
-            members=3,
-            networks=1,
-            thickness=self.thickness.value(),
-            padding=self.padding.value(),
-            scale=self.scale.value(),
-        )
-
-    def _preview_color(self, state: str) -> str:
-        if self.monochrome.isChecked():
-            return self.mono_color.color()
-        button = self._color_buttons.get(state)
-        return button.color() if button else icons.ZT_ORANGE
-
-    def render_state(self, state: str, size: int, phase: float):
-        """One state, exactly as the tray would paint it. Used by the strip."""
-        style = self.style_gallery.current() or "zerotier"
-        color = self._preview_color(state)
-        ctx = self._base_ctx()
-        ctx.badge = self.show_badge.isChecked()
-        ctx.badge_text = "3"
-        ctx.badge_style = self.badge_style.currentData() or "circle"
-        ctx.badge_position = self.badge_position.currentData() or "br"
-        ctx.badge_color = self.badge_color.color()
-        ctx.badge_text_color = self.badge_text_color.color()
-        if style in icons.FIXED_BRAND_STYLES and self.state_dot.isChecked():
-            ctx.state_dot = color
-        combo = self._anim_combos.get(state)
-        animation = (combo.currentData() if combo else "none") or "none"
-        return icons.render_pixmap(size, style, color, animation, phase, ctx)
-
-    def _repaint_galleries(self) -> None:
-        """Shapes stand still so they compare; motion moves, because that is
-        the whole point of looking at it."""
-        connected = self._preview_color("connected")
-        ctx = self._base_ctx()
-        style = self.style_gallery.current() or "zerotier"
-
-        self.style_gallery.repaint_tiles(
-            lambda key: icons.render_pixmap(TILE_PX, key, connected, "none", 0.0, ctx))
-        self.anim_gallery.repaint_tiles(
-            lambda key: icons.render_pixmap(TILE_PX, style, connected, key,
-                                            self._phase, ctx))
-
-    def _pick_animation_for_all(self, key: str) -> None:
-        for combo in self._anim_combos.values():
-            _set_data(combo, key)
-        self._sync_previews()
-
-    def _animate(self) -> None:
-        if not self.isVisible():
-            return
-        speed = max(0.1, min(4.0, self.anim_speed.value()))
-        self._phase = (self._phase + speed / 40.0) % 1.0
-        for prev in self._previews.values():
-            prev.paint(self._phase)
-        self.strip.phase = self._phase
-        self.strip.update()
-        if self.tabs.currentIndex() == 0:      # only the Appearance tab is looking
-            self._repaint_galleries()
 
     def _warn(self, title: str, text: str) -> None:
         box = QMessageBox(QMessageBox.Warning, title, text or "Unknown error.", parent=self)
