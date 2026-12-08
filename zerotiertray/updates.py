@@ -21,11 +21,11 @@ from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequ
 from . import __version__
 from .config import APP_NAME, PROJECT_URL
 
-RELEASES_API = "https://api.github.com/repos/gabrielmf1998/ZeroTier-GUI-KDE/releases/latest"
+RELEASES_API = "https://api.github.com/repos/Kxinha/ZeroTierGUI/releases/latest"
 RELEASES_PAGE = f"{PROJECT_URL}/releases/latest"
 INSTALL_COMMAND = (
-    "curl -fsSL https://raw.githubusercontent.com/gabrielmf1998/"
-    "ZeroTier-GUI-KDE/main/install-online.sh | sh"
+    "curl -fsSL https://raw.githubusercontent.com/Kxinha/"
+    "ZeroTierGUI/main/install-online.sh | sh"
 )
 
 

@@ -16,12 +16,12 @@ The menu and tooltip show network and authorization details.
 ## Install
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gabrielmf1998/ZeroTier-GUI-KDE/main/install-online.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Kxinha/ZeroTierGUI/main/install-online.sh | sh
 ```
 
 Picks the right package, installs `zerotier-one` first if it is missing, and
 starts it. The same line upgrades an existing install. Or take a package from
-[Releases](https://github.com/gabrielmf1998/ZeroTier-GUI-KDE/releases/latest):
+[Releases](https://github.com/Kxinha/ZeroTierGUI/releases/latest):
 
 | Distro | Command |
 |---|---|
