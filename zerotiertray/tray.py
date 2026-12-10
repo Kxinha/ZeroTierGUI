@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import icons, system, updates, zt
+from . import icons, system, update_ui, updates, zt
 from . import __version__
 from .config import APP_NAME, CONFIG_FILE, PROJECT_URL, STATES
 
@@ -753,19 +753,32 @@ class ZeroTierTray(QObject):
         box.setText(
             f"<b>ZeroTier Tray {version} is out.</b><br>"
             f"You are running {__version__}.<br><br>"
-            "This came from your package manager, so it updates the same way. "
-            "The one-line installer picks the right package for this distro:"
-            f"<br><br><tt>{updates.INSTALL_COMMAND}</tt>")
-        copy_it = box.addButton("Copy that command", QMessageBox.ActionRole)
-        page = box.addButton("Open the release page", QMessageBox.AcceptRole)
-        box.addButton("Close", QMessageBox.RejectRole)
+            "Update now downloads it, checks it and installs it. Your "
+            "password may be asked once.")
+        now = box.addButton("Update now", QMessageBox.AcceptRole)
+        page = box.addButton("What's new", QMessageBox.HelpRole)
+        box.addButton("Later", QMessageBox.RejectRole)
+        box.setDefaultButton(now)
         box.exec()
 
         clicked = box.clickedButton()
-        if clicked is copy_it:
-            self._copy(updates.INSTALL_COMMAND, "Install command copied.")
+        if clicked is now:
+            self._install_update()
         elif clicked is page:
             QDesktopServices.openUrl(QUrl(self.updates.page))
+
+    def _install_update(self) -> None:
+        version = self.updates.latest
+        if getattr(self, "_update_dialog", None) is not None:
+            self._update_dialog.raise_()
+            return
+        self._update_dialog = update_ui.InstallDialog(
+            self.settings_dialog, APP_NAME, version, self.updates.page,
+            lambda progress: updates.install(version, progress))
+        self._update_dialog.setWindowIcon(icons.app_icon())
+        self._update_dialog.finished.connect(
+            lambda _r: setattr(self, "_update_dialog", None))
+        self._update_dialog.show()
 
     def _copy_status(self) -> None:
         snap = self.monitor.snapshot()

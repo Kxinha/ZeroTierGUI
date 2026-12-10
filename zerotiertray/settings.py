@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import autostart, icons, updates, zt
+from . import autostart, icons, update_ui, updates, zt
 from . import __version__
 from .config import APP_NAME
 
@@ -437,10 +437,10 @@ class SettingsDialog(QDialog):
         self.btn_check_update = QPushButton("Check for updates")
         self.btn_check_update.clicked.connect(self._check_updates)
         urow.addWidget(self.btn_check_update)
-        self.btn_copy_install = QPushButton("Copy the install command")
-        self.btn_copy_install.clicked.connect(
-            lambda: self._copy_text_value(updates.INSTALL_COMMAND))
-        urow.addWidget(self.btn_copy_install)
+        self.btn_update = QPushButton("Update now")
+        self.btn_update.clicked.connect(self._install_update)
+        self.btn_update.setVisible(self.updates.available)
+        urow.addWidget(self.btn_update)
         urow.addStretch(1)
         uform.addRow("", urow)
         uform.addRow("", _hint(
@@ -448,9 +448,9 @@ class SettingsDialog(QDialog):
             "startup or in the background, so in normal use this program makes "
             "no outbound request at all. The check is one unauthenticated GET "
             "to the project's releases endpoint; nothing about your node, your "
-            "networks or your peers goes with it. Updating itself is your "
-            "package manager's job — this only tells you and hands you the "
-            "command."))
+            "networks or your peers goes with it. Update now downloads the "
+            "package, checks it against the release's SHA256SUMS and installs "
+            "it, asking for your password once."))
         lay.addWidget(upd)
 
         fw = QGroupBox("Firewall")
@@ -527,6 +527,7 @@ class SettingsDialog(QDialog):
             self.lbl_update.setText(message)
             self.lbl_update.setStyleSheet(
                 "font-weight: bold;" if ok and self.updates.available else "")
+            self.btn_update.setVisible(self.updates.available)
 
         if not self.updates.check():
             return
@@ -534,10 +535,13 @@ class SettingsDialog(QDialog):
         self.btn_check_update.setEnabled(False)
         self.btn_check_update.setText("Checking...")
 
-    @staticmethod
-    def _copy_text_value(text: str) -> None:
-        from PySide6.QtWidgets import QApplication
-        QApplication.clipboard().setText(text)
+    def _install_update(self) -> None:
+        version = self.updates.latest
+        dialog = update_ui.InstallDialog(
+            self, APP_NAME, version, self.updates.page,
+            lambda progress: updates.install(version, progress))
+        dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.open()
 
     def _privileged(self, args: list[str]) -> None:
         if not self.priv.run(args):
