@@ -64,7 +64,8 @@ class SettingsDialog(QDialog):
         tabs.addTab(self._build_networks(), "Networks")
         tabs.addTab(self._build_members(), "Members")
         tabs.addTab(self._build_behaviour(), "Behaviour")
-        tabs.addTab(self._build_service(), "Service")
+        self.service_tab = self._build_service()
+        tabs.addTab(self.service_tab, "Service")
         tabs.currentChanged.connect(lambda _i: self._refresh_live())
 
         buttons = QDialogButtonBox(
@@ -79,6 +80,7 @@ class SettingsDialog(QDialog):
         root.addWidget(tabs)
         root.addWidget(buttons)
 
+        monitor.fw.changed.connect(self._sync_zones)
         monitor.changed.connect(self._refresh_live)
         monitor.scanner.finished.connect(self._scan_done)
         self._table_rows: dict[int, list] = {}
@@ -462,6 +464,10 @@ class SettingsDialog(QDialog):
         self.lbl_fw = QLabel("-")
         self.lbl_fw.setWordWrap(True)
         fform.addRow("Status", self.lbl_fw)
+        self.btn_fw_check = QPushButton("Check firewall status")
+        self.btn_fw_check.setToolTip("Your system may ask for a password to read firewall rules.")
+        self.btn_fw_check.clicked.connect(self._check_firewall)
+        fform.addRow("", self.btn_fw_check)
         frow = QHBoxLayout()
         self.btn_fw_open = QPushButton("Allow the ZeroTier ports")
         self.btn_fw_open.clicked.connect(lambda: self._firewall(True))
@@ -560,6 +566,10 @@ class SettingsDialog(QDialog):
     def _do_revoke(self) -> None:
         self._privileged(["revoke", getpass.getuser()])
 
+    def _check_firewall(self) -> None:
+        if not self.priv.busy:
+            self.monitor.fw.check(self.fw_zone.currentData() or "")
+
     def _firewall(self, open_it: bool) -> None:
         zone = self.fw_zone.currentData() or self.monitor.fw.default_zone
         if not zone:
@@ -596,6 +606,9 @@ class SettingsDialog(QDialog):
 
         self._load_zones()
         self._refresh_live()
+
+    def _sync_zones(self) -> None:
+        self._load_zones(self.fw_zone.currentData() or "")
 
     def _load_zones(self, want: str | None = None) -> None:
         """Fill the zone list from what firewalld said, without waiting for it.
@@ -721,33 +734,26 @@ class SettingsDialog(QDialog):
                                   snap["token_source"] != "your config directory")
         self.btn_revoke.setEnabled(snap["token_source"] == "your config directory")
 
-        if self.fw_zone.count() <= 1 and self.monitor.fw.zones:
-            self._load_zones(self.fw_zone.currentData() or "")
-        self._refresh_firewall(snap)
+        self._refresh_firewall()
         self._fill_networks(snap)
         self._fill_members()
         self._sync_scan_button()
 
-    def _refresh_firewall(self, _snap: dict) -> None:
-        """From FirewallWatch's cache - this runs on every poll, and asking
-        firewall-cmd here directly kept the whole window stalling."""
+    def _refresh_firewall(self) -> None:
         fw = self.monitor.fw
         zone = self.fw_zone.currentData() or fw.default_zone
         ports = self.monitor.firewall_ports()
         open_ports = fw.open_ports(zone, ports)
-        if fw.running is False:
-            self.lbl_fw.setText("firewalld is not running, so there is nothing "
-                                "to open.")
-            for b in (self.btn_fw_open, self.btn_fw_close):
-                b.setEnabled(False)
-            return
+        self.btn_fw_check.setEnabled(not fw.busy and not self.priv.busy)
+        self.fw_zone.setEnabled(not fw.busy)
         if open_ports is None:
-            self.lbl_fw.setText("Asking firewalld...")
-            for b in (self.btn_fw_open, self.btn_fw_close):
-                b.setEnabled(False)
+            message = "Checking firewall status..." if fw.busy else fw.error or "Not checked."
+            self.lbl_fw.setText(message)
+            self.btn_fw_open.setEnabled(False)
+            self.btn_fw_close.setEnabled(False)
             return
         self.lbl_fw.setText(
-            f"Zone \"{zone}\": "
+            f'Last check for zone "{zone}": '
             + (f"UDP {', '.join(str(p) for p in open_ports)} allowed"
                if open_ports else "none of the ZeroTier ports are allowed")
             + f"  (of {', '.join(str(p) for p in ports)})")

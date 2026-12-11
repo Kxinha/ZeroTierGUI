@@ -25,10 +25,10 @@ starts it. The same line upgrades an existing install. Or take a package from
 
 | Distro | Command |
 |---|---|
-| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.1.1-1.noarch.rpm` |
-| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.1.1-1-any.pkg.tar.zst` |
-| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.1.1-1_all.deb` |
-| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.1.1-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
+| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.1.2-1.noarch.rpm` |
+| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.1.2-1-any.pkg.tar.zst` |
+| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.1.2-1_all.deb` |
+| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.1.2-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
 | anything else | `chmod +x ZeroTier-Tray-KDE-x86_64.AppImage && ./ZeroTier-Tray-KDE-x86_64.AppImage` |
 
 Needs `python3`, `PySide6`, `polkit` and `zerotier-one`. That last one is a hard
@@ -60,6 +60,8 @@ Right-click the icon:
   `allowDNS`)
 - start, stop, restart, **start with the system**, and a checkbox that allows
   ZeroTier's UDP ports in a firewalld zone
+
+To check the firewall, open **Settings → Service → Check firewall status**. The tray reads the selected zone only when you ask. Your system may request a password for that check.
 
 Everything on screen comes from `zerotier-one`'s own API on `127.0.0.1`. The
 only request that ever leaves the machine is **Check for updates**, and only
