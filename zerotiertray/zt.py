@@ -263,120 +263,73 @@ class LocalApi(QObject):
 
 
 # --------------------------------------------------------------------------
-# firewalld, asked in the background
+# firewalld
 # --------------------------------------------------------------------------
 class FirewallWatch(QObject):
-    """What firewalld says, fetched off the GUI thread and kept for a while.
-
-    firewall-cmd is a Python program talking D-Bus, a fifth of a second a call.
-    Asking it synchronously - every time the menu opened, on every poll while
-    the settings window was up - is what made both of them stall. Nothing here
-    blocks: a caller gets the last answer, or None while there is none yet, and
-    a refresh is queued behind it. `changed` fires when an answer lands.
-    """
+    """Keep the last explicit firewall check for the tray and settings."""
 
     changed = Signal()
-    MAX_AGE = 20.0
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.running: bool | None = None       # None: not asked yet
         self.default_zone = ""
         self.zones: list[str] = []
-        self._ports: dict[str, list[tuple[int, int, str]]] = {}
-        self._asked: dict[str, float] = {}     # zone -> when it was last queued
-        self._checked = 0.0                    # when running/default were read
-        self._queue: list[str] = []
-        self._busy = False
+        self.busy = False
+        self.error = ""
+        self._zone = ""
+        self._ports: list[tuple[int, int, str]] | None = None
 
-    # -------------------------------------------------------------- answers
     def open_ports(self, zone: str, ports: list[int]) -> list[int] | None:
-        """Which of `ports` are open in `zone` (default zone if ""), or None."""
-        zone = zone or self.default_zone
-        if not zone:
-            self._kick("")
+        if self._ports is None or self._zone != (zone or self.default_zone) or not ports:
             return None
-        if time.monotonic() - self._asked.get(zone, -1e9) > self.MAX_AGE:
-            self._kick(zone)
-        specs = self._ports.get(zone)
-        if self.running is not True or specs is None or not ports:
-            return None
-        return [p for p in ports if _covers(specs, p)]
+        return [p for p in ports if _covers(self._ports, p)]
 
     def all_open(self, zone: str, ports: list[int]) -> bool | None:
         found = self.open_ports(zone, ports)
         return None if found is None else len(found) == len(ports)
 
     def forget(self) -> None:
-        """Drop every answer, after we changed the firewall ourselves."""
-        self._ports.clear()
-        self._asked.clear()
-        self._checked = 0.0
-        self._kick("")
+        self._ports = None
+        self.error = ""
+        self.changed.emit()
 
-    # -------------------------------------------------------------- asking
-    def _kick(self, zone: str) -> None:
-        now = time.monotonic()
-        if zone:
-            self._asked[zone] = now
-            if zone not in self._queue:
-                self._queue.append(zone)
-        if self._busy:
+    def check(self, zone: str) -> None:
+        """Only a user action starts this sequence. Even reads may invoke polkit."""
+        if self.busy:
             return
-        if self.running is None or now - self._checked > self.MAX_AGE:
-            self._busy = True
-            self._checked = now
-            system.run_async("firewall-cmd", ["--get-default-zone"],
-                             self._got_default, self, 8000)
-        elif self.running is False:
-            self._queue.clear()                # nothing to ask until it is back
-        elif self._queue:
-            self._busy = True
-            self._next()
+        self.busy = True
+        self._zone = zone
+        self.forget()
+        system.run_async("firewall-cmd", ["--get-default-zone"], self._got_default,
+                         self, 120000)
 
     def _got_default(self, code: int, out: str, _err: str) -> None:
-        if code != 0 or not out.strip():
-            self.running = False
-            self.default_zone = ""
-            self._queue.clear()
-            self._finish()
+        if code or not out.strip():
+            self._finish("Could not read the default zone. Check that firewalld is running.")
             return
-        self.running = True
         self.default_zone = out.strip()
-        if self.default_zone not in self._ports and self.default_zone not in self._queue:
-            self._asked[self.default_zone] = time.monotonic()
-            self._queue.append(self.default_zone)
-        if self.zones:
-            self._next()
-        else:
-            system.run_async("firewall-cmd", ["--get-zones"], self._got_zones, self, 8000)
+        self._zone = self._zone or self.default_zone
+        system.run_async("firewall-cmd", ["--get-zones"], self._got_zones, self, 120000)
 
     def _got_zones(self, code: int, out: str, _err: str) -> None:
-        if code == 0:
-            self.zones = sorted(out.split())
-        self._next()
-
-    def _next(self) -> None:
-        if not self._queue:
-            self._finish()
+        if code:
+            self._finish("Could not read the firewall zones.")
             return
-        zone = self._queue.pop(0)
-        system.run_async("firewall-cmd", [f"--zone={zone}", "--list-ports"],
-                         lambda code, out, _e, z=zone: self._got_ports(z, code, out),
-                         self, 8000)
+        self.zones = sorted(out.split())
+        system.run_async("firewall-cmd", [f"--zone={self._zone}", "--list-ports"],
+                         self._got_ports, self, 120000)
 
-    def _got_ports(self, zone: str, code: int, out: str) -> None:
-        if code == 0:
-            self._ports[zone] = parse_port_specs(out)
-        else:
-            self._ports.pop(zone, None)
-        self._next()
+    def _got_ports(self, code: int, out: str, _err: str) -> None:
+        if code:
+            self._finish(f'Could not read the ports in zone "{self._zone}".')
+            return
+        self._ports = parse_port_specs(out)
+        self._finish("")
 
-    def _finish(self) -> None:
-        self._busy = False
+    def _finish(self, error: str) -> None:
+        self.error = error
+        self.busy = False
         self.changed.emit()
-        if self._queue:                        # asked for more while we were out
-            self._kick("")
 
 
 # --------------------------------------------------------------------------
@@ -505,7 +458,10 @@ class ZeroTierMonitor(QObject):
         priv.result.connect(self._priv_finished)
 
     def _priv_started(self, command: str) -> None:
-        if command.split(" ")[0] in ("stop", "restart"):
+        action = command.split(" ")[0]
+        if action == "firewall":
+            self.fw.forget()
+        elif action in ("stop", "restart"):
             self.pause_api()
 
     def _priv_finished(self, _ok: bool, _message: str) -> None:
@@ -905,10 +861,6 @@ class ZeroTierMonitor(QObject):
         Never blocks: the answer comes from FirewallWatch's cache.
         """
         return self.fw.all_open(self.firewall_zone(), self.firewall_ports())
-
-    def forget_firewall(self) -> None:
-        """Ask again, after we changed the firewall ourselves."""
-        self.fw.forget()
 
 
 def ports_from(settings: dict) -> list[int]:

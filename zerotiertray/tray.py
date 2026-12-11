@@ -420,6 +420,8 @@ class ZeroTierTray(QObject):
                 fw.setToolTip("Inbound UDP lets peers reach you directly instead "
                               "of through a relay.")
                 fw.triggered.connect(self._set_firewall)
+            else:
+                m.addAction("Firewall settings...", self._open_firewall_settings)
 
         # ---- appearance and the rest ----------------------------------
         m.addSeparator()
@@ -443,6 +445,7 @@ class ZeroTierTray(QObject):
         ports = ", ".join(str(p) for p in self.monitor.firewall_ports())
         act.setText(f"Allow UDP {ports} in zone \"{self.monitor.firewall_zone()}\"")
         act.setChecked(bool(fw))
+        act.setEnabled(fw is not None)
 
     def _add_addresses(self, m: QMenu) -> None:
         """My IP, right at the top, plus everything else one hop away."""
@@ -676,7 +679,13 @@ class ZeroTierTray(QObject):
     def _set_boot(self, enabled: bool) -> None:
         self._privileged(["enable" if enabled else "disable"])
 
+    def _open_firewall_settings(self) -> None:
+        self.open_settings()
+        self.settings_dialog.tabs.setCurrentWidget(self.settings_dialog.service_tab)
+
     def _set_firewall(self, opened: bool) -> None:
+        if self.monitor.firewall_open() is None:
+            return
         zone = self.monitor.firewall_zone()
         if not zone:
             self._warn("No firewall zone",
@@ -710,8 +719,6 @@ class ZeroTierTray(QObject):
 
     def _on_priv(self, ok: bool, message: str) -> None:
         pending, self._pending = self._pending, ""
-        if pending == "firewall":
-            self.monitor.forget_firewall()
         if ok:
             if pending == "grant":
                 self.monitor.reload_token()
