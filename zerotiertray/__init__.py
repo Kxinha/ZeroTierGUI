@@ -5,7 +5,7 @@ import os
 import sys
 from pathlib import Path
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 
 def _pick_pyside6() -> None:

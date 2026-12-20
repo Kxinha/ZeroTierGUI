@@ -1,7 +1,7 @@
 %global bin zerotier-tray
 
 Name:           zerotier-tray-kde
-Version:        1.2.0
+Version:        1.2.1
 Release:        1%{?dist}
 Summary:        Unofficial tray icon to run and control ZeroTier One
 
@@ -72,6 +72,10 @@ install -Dm 0644 README.md %{buildroot}%{_datadir}/doc/%{name}/README.md
 %{_datadir}/icons/hicolor/*/apps/%{bin}.*
 
 %changelog
+* Sat Dec 19 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 1.2.1-1
+- Check for updates no longer fails with HTTP 403 when the GitHub API rate
+  limit is used up: github.com redirect first, then GitLab, then the API.
+
 * Sat Dec 19 2026 Gabriel Marques Ferrarezi <110578985+gabrielmf1998@users.noreply.github.com> - 1.2.0-1
 - Show every member of a network, online and offline: automatic subnet pings,
   ZeroTier Central token (legacy and new API) and the local controller.

@@ -4,7 +4,7 @@ Only ever when asked. There is no timer, no check at startup and no periodic
 poll: the request happens when someone picks "Check for updates", and at no
 other time. So in normal use nothing leaves the machine at all.
 
-It is one unauthenticated GET against a public endpoint, and nothing about the
+It is one unauthenticated request to a public page (two or three if one fails), and nothing about the
 node, its networks or its peers goes with it. Installing is a second step that
 only starts with "Update now": see install() below and selfupdate.py.
 """
@@ -25,6 +25,8 @@ from .config import APP_NAME, PROJECT_URL
 
 RELEASES_API = "https://api.github.com/repos/Kxinha/ZeroTierGUI/releases/latest"
 RELEASES_PAGE = f"{PROJECT_URL}/releases/latest"
+GITLAB_LATEST = ("https://gitlab.com/api/v4/projects/kxinha%2FZeroTier-Tray-KDE"
+                 "/releases/permalink/latest")
 RELEASE_FILES = (
     "https://github.com/Kxinha/ZeroTierGUI/releases/download/v{version}",
     "https://gitlab.com/kxinha/ZeroTier-Tray-KDE/-/releases/v{version}/downloads",
@@ -109,45 +111,85 @@ class UpdateChecker(QObject):
         return bool(self.latest) and is_newer(self.latest)
 
     def check(self) -> bool:
-        """Ask now. False if a check is already in flight."""
+        """Ask now. False if a check is already in flight.
+
+        Three places are asked in turn, the first answer wins. github.com's own
+        /releases/latest redirect first: it names the tag and, unlike
+        api.github.com, has no 60-requests-an-hour limit per IP, which every
+        app on the same connection shares and which made the check fail with
+        "GitHub answered HTTP 403". Then GitLab's latest-release permalink,
+        then the GitHub API.
+        """
         if self._busy:
             return False
         self._busy = True
-        request = QNetworkRequest(QUrl(RELEASES_API))
-        # GitHub rejects requests without one, and says so in plain text.
-        request.setRawHeader(b"User-Agent", f"{APP_NAME}/{__version__}".encode())
-        request.setRawHeader(b"Accept", b"application/vnd.github+json")
-        request.setTransferTimeout(15000)
-        reply = self._nam.get(request)
-        reply.finished.connect(lambda: self._finished(reply))
+        self._errors: list[str] = []
+        self._sources = [
+            ("redirect", f"{PROJECT_URL}/releases/latest"),
+            ("json", GITLAB_LATEST),
+            ("json", RELEASES_API),
+        ]
+        self._next()
         return True
 
-    def _finished(self, reply: QNetworkReply) -> None:
-        self._busy = False
+    def _next(self) -> None:
+        if not self._sources:
+            self._busy = False
+            self.checked.emit(False, "Could not check for updates: "
+                              + "; ".join(self._errors))
+            return
+        kind, url = self._sources.pop(0)
+        request = QNetworkRequest(QUrl(url))
+        # GitHub rejects requests without one, and says so in plain text.
+        request.setRawHeader(b"User-Agent", f"{APP_NAME}/{__version__}".encode())
+        if "api.github.com" in url:
+            request.setRawHeader(b"Accept", b"application/vnd.github+json")
+        request.setAttribute(QNetworkRequest.RedirectPolicyAttribute,
+                             QNetworkRequest.ManualRedirectPolicy if kind == "redirect"
+                             else QNetworkRequest.NoLessSafeRedirectPolicy)
+        request.setTransferTimeout(15000)
+        reply = self._nam.head(request) if kind == "redirect" else self._nam.get(request)
+        reply.finished.connect(lambda: self._finished(reply, kind, url))
+
+    def _finished(self, reply: QNetworkReply, kind: str, url: str) -> None:
         raw = bytes(reply.readAll())
-        status = reply.attribute(QNetworkRequest.HttpStatusCodeAttribute)
+        status = int(reply.attribute(QNetworkRequest.HttpStatusCodeAttribute) or 0)
+        where = QUrl(url).host()
+        location = reply.header(QNetworkRequest.LocationHeader)
         error = reply.errorString() if reply.error() != QNetworkReply.NoError else ""
         reply.deleteLater()
 
-        if error and not raw:
-            self.checked.emit(False, f"Could not reach GitHub: {error}")
+        if kind == "redirect":
+            target = location.toString() if isinstance(location, QUrl) else str(location or "")
+            match = re.search(r"/releases/tag/([^/?#]+)$", target)
+            if 300 <= status < 400 and match:
+                self._accept(match.group(1), PROJECT_URL + "/releases/tag/" + match.group(1))
+                return
+            self._errors.append(f"{where}: {f'HTTP {status}' if status else error}")
+            self._next()
             return
-        if status and int(status) >= 400:
-            self.checked.emit(False, f"GitHub answered HTTP {status}.")
+
+        if not status or status >= 400:
+            self._errors.append(f"{where}: {f'HTTP {status}' if status else error}")
+            self._next()
             return
         try:
             data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            self.checked.emit(False, "GitHub returned something unreadable.")
+            self._errors.append(f"{where}: unreadable answer")
+            self._next()
             return
-
-        tag = str(data.get("tag_name") or "").strip()
+        tag = str(data.get("tag_name") or "").strip() if isinstance(data, dict) else ""
         if not tag:
-            self.checked.emit(False, "That release has no tag.")
+            self._errors.append(f"{where}: no tag")
+            self._next()
             return
+        self._accept(tag, str(data.get("html_url") or RELEASES_PAGE))
 
+    def _accept(self, tag: str, page: str) -> None:
+        self._busy = False
         self.latest = tag.lstrip("vV")
-        self.page = str(data.get("html_url") or RELEASES_PAGE)
+        self.page = page
         if self.available:
             self.checked.emit(True, f"Version {self.latest} is out.")
         else:
