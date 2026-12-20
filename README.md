@@ -25,10 +25,10 @@ starts it. The same line upgrades an existing install. Or take a package from
 
 | Distro | Command |
 |---|---|
-| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.1.2-1.noarch.rpm` |
-| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.1.2-1-any.pkg.tar.zst` |
-| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.1.2-1_all.deb` |
-| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.1.2-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
+| Fedora / RHEL | `sudo dnf install ./zerotier-tray-kde-1.2.0-1.noarch.rpm` |
+| Arch / CachyOS / Manjaro | `sudo pacman -U zerotier-tray-kde-1.2.0-1-any.pkg.tar.zst` |
+| Debian 13, Ubuntu 25.04+ | `sudo apt install ./zerotier-tray-kde_1.2.0-1_all.deb` |
+| Ubuntu 22.04 / 24.04, Kubuntu, KDE neon, Mint, Pop!_OS, Debian 12 | `sudo apt install ./zerotier-tray-kde_1.2.0-1_all.deb ./zerotier-tray-kde-pyside6_6.10.3-1_amd64.deb` |
 | anything else | `chmod +x ZeroTier-Tray-KDE-x86_64.AppImage && ./ZeroTier-Tray-KDE-x86_64.AppImage` |
 
 Needs `python3`, `PySide6`, `polkit` and `zerotier-one`. That last one is a hard
@@ -54,8 +54,8 @@ Right-click the icon:
 
 - **your address**, and your public address, each one click to copy
 - **join** a network by ID, **leave** one you are on
-- **members** — everyone else on the network, with their address, node ID,
-  latency, and whether the path is direct or relayed
+- **members** — everyone on the network, online (●) or offline (○), with their
+  name, address, node ID, latency, and whether the path is direct or relayed
 - the four per-network switches (`allowManaged`, `allowGlobal`, `allowDefault`,
   `allowDNS`)
 - start, stop, restart, **start with the system**, and a checkbox that allows
@@ -64,8 +64,9 @@ Right-click the icon:
 To check the firewall, open **Settings → Service → Check firewall status**. The tray reads the selected zone only when you ask. Your system may request a password for that check.
 
 Everything on screen comes from `zerotier-one`'s own API on `127.0.0.1`. The
-only request that ever leaves the machine is **Check for updates**, and only
-when you press it. **Update now** then downloads the new package, checks it against
+only requests that ever leave the machine are **Check for updates**, when you
+press it, and the member lists from ZeroTier Central, only if you saved a
+Central token. **Update now** then downloads the new package, checks it against
 the release's `SHA256SUMS` and installs it.
 
 ## Who else is on the network
@@ -77,10 +78,30 @@ from the network ID and the node ID (`MAC::fromAddress` upstream). Compute it,
 look it up in the kernel neighbour table for the `zt…` interface, and a hit both
 proves the peer is on that network and hands over their address.
 
-A peer only lands in that table once it has exchanged a packet with you, so
-**Scan the subnet for members** pings the range you were assigned to bring them
-all in at once. When only one network is joined, every non-root peer must be on
-it, so they are listed too.
+A peer only lands in that table, and in `zerotier-one`'s own peer list, once it
+has exchanged a packet with you. So the tray **pings the range you were
+assigned** when a network comes up and every few minutes after (Settings →
+Members, on by default), and **Scan the subnet for members** does it right away.
+When only one network is joined, every non-root peer must be on it, so they are
+listed too. Someone who goes quiet stays listed as *offline, seen N min ago*
+for an hour instead of vanishing.
+
+### The complete list, names included
+
+Only the network's controller knows every member, so for that the tray asks it:
+
+| Your network | What to do |
+|---|---|
+| made at my.zerotier.com | create an API token on the Account page, paste it in **Settings → Members → ZeroTier Central** |
+| made at central.zerotier.com (new Central) | paste an API key there, same field |
+| hosted by this machine's own controller | nothing, it is read from the local API |
+
+With that, every authorized member shows up with the name you gave it, and is
+counted online when it checked in with the controller in the last 5 minutes
+(members do every 60 s), even before it has a path to you. The tray tries the
+legacy API (`api.zerotier.com/api/v1`) first and the new one
+(`central.zerotier.com/api/v2`) next, only reads, and keeps the token in
+`~/.config/zerotier-tray/central-token`, mode `0600`, never in `config.json`.
 
 ## What needs root
 

@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import autostart, icons, update_ui, updates, zt
+from . import autostart, icons, roster, update_ui, updates, zt
 from . import __version__
 from .config import APP_NAME
 
@@ -62,7 +62,8 @@ class SettingsDialog(QDialog):
 
         self.tabs = tabs = QTabWidget(self)
         tabs.addTab(self._build_networks(), "Networks")
-        tabs.addTab(self._build_members(), "Members")
+        self.members_tab = self._build_members()
+        tabs.addTab(self.members_tab, "Members")
         tabs.addTab(self._build_behaviour(), "Behaviour")
         self.service_tab = self._build_service()
         tabs.addTab(self.service_tab, "Service")
@@ -215,15 +216,17 @@ class SettingsDialog(QDialog):
         page = QWidget()
         lay = QVBoxLayout(page)
         lay.addWidget(_hint(
-            "Who else zerotier-one can currently see. The address comes from the "
-            "kernel neighbour table, matched to a peer through the MAC ZeroTier "
-            "derives from the network ID and the node ID - so a member only gets "
-            "an IP here once it has actually exchanged a packet with this machine. "
-            "Scan the subnet to make that happen."))
+            "Everyone on your networks. zerotier-one itself only knows the members "
+            "it has exchanged packets with, so the tray pings your own subnet now "
+            "and then to meet the others. For the complete list - names, and who "
+            "is online even without a path to you - add a ZeroTier Central API "
+            "token below. Networks this machine is the controller of are listed "
+            "in full without one."))
 
-        self.member_table = QTableWidget(0, 7)
+        self.member_table = QTableWidget(0, 9)
         self.member_table.setHorizontalHeaderLabels(
-            ["Address", "Node", "Latency", "Path", "Version", "Endpoint", "Network"])
+            ["Name", "Address", "Node", "Status", "Latency", "Path", "Version",
+             "Endpoint", "Network"])
         _tidy_table(self.member_table)
         lay.addWidget(self.member_table, 1)
 
@@ -240,6 +243,42 @@ class SettingsDialog(QDialog):
             "Look up member addresses in the neighbour table")
         lay.addWidget(self.resolve_ips)
 
+        disc_row = QHBoxLayout()
+        self.auto_discover = QCheckBox("Ping my own subnets every")
+        disc_row.addWidget(self.auto_discover)
+        self.auto_discover_minutes = QSpinBox()
+        self.auto_discover_minutes.setRange(1, 120)
+        self.auto_discover_minutes.setSuffix(" min")
+        disc_row.addWidget(self.auto_discover_minutes)
+        disc_row.addWidget(QLabel("so online members show up"))
+        disc_row.addStretch(1)
+        lay.addLayout(disc_row)
+        self.auto_discover.toggled.connect(self.auto_discover_minutes.setEnabled)
+
+        central = QGroupBox("ZeroTier Central (the full member list)")
+        cl = QVBoxLayout(central)
+        cl.addWidget(_hint(
+            "Create an API token at my.zerotier.com, on the Account page, or "
+            "an API key for the new central.zerotier.com, and "
+            "paste it here. It only reads the member lists of the networks you "
+            "have joined, and is kept in its own file readable only by you."))
+        trow = QHBoxLayout()
+        self.central_token = QLineEdit()
+        self.central_token.setEchoMode(QLineEdit.Password)
+        self.central_token.setPlaceholderText("API token")
+        trow.addWidget(self.central_token, 1)
+        self.btn_central_save = QPushButton("Save token")
+        self.btn_central_save.clicked.connect(self._save_central)
+        trow.addWidget(self.btn_central_save)
+        self.btn_central_clear = QPushButton("Remove")
+        self.btn_central_clear.clicked.connect(self._clear_central)
+        trow.addWidget(self.btn_central_clear)
+        cl.addLayout(trow)
+        self.lbl_central = QLabel()
+        self.lbl_central.setWordWrap(True)
+        cl.addWidget(self.lbl_central)
+        lay.addWidget(central)
+
         limit_row = QHBoxLayout()
         limit_row.addWidget(QLabel("Members to list in the tray menu"))
         self.member_limit = QSpinBox()
@@ -248,6 +287,48 @@ class SettingsDialog(QDialog):
         limit_row.addStretch(1)
         lay.addLayout(limit_row)
         return page
+
+    def _save_central(self) -> None:
+        token = self.central_token.text().strip()
+        if not token:
+            return
+        if not roster.write_central_token(token):
+            self._warn("Could not save the token",
+                       f"Writing {roster.CENTRAL_TOKEN_FILE} failed.")
+            return
+        self.central_token.clear()
+        self.monitor.reload_central()
+        self.monitor.poll_roster()
+        self._sync_central()
+
+    def _clear_central(self) -> None:
+        roster.write_central_token("")
+        self.monitor.reload_central()
+        self.monitor.poll_roster()
+        self._sync_central()
+
+    def _sync_central(self) -> None:
+        mon = self.monitor
+        self.btn_central_clear.setEnabled(mon.central.ready)
+        if not mon.central.ready:
+            self.lbl_central.setText("No token saved.")
+            return
+        lines = []
+        for net in mon.networks:
+            nwid = net.get("nwid", "")
+            label = net.get("name") or nwid
+            if mon.roster_source.get(nwid) == "controller":
+                lines.append(f"{label}: this machine is its controller.")
+            elif nwid in mon.roster_error:
+                lines.append(f"{label}: {mon.roster_error[nwid]}")
+            elif mon.roster_source.get(nwid) == "central":
+                n = mon.listed_count(nwid)
+                api = "new API" if mon.central.flavour == "v2" else "legacy API"
+                lines.append(f"{label}: {n} other members listed by ZeroTier Central ({api}).")
+            else:
+                lines.append(f"{label}: asking ZeroTier Central...")
+        self.lbl_central.setText("Token saved. " + (" ".join(lines) if lines else
+                                                    "Join a network to use it."))
 
     def _do_scan(self) -> None:
         nets = [n for n in self.monitor.networks if n.get("assignedAddresses")]
@@ -582,6 +663,9 @@ class SettingsDialog(QDialog):
         cfg = self.cfg
         self.show_roots.setChecked(bool(cfg.get("show_roots", False)))
         self.resolve_ips.setChecked(bool(cfg.get("resolve_member_ips", True)))
+        self.auto_discover.setChecked(bool(cfg.get("auto_discover", True)))
+        self.auto_discover_minutes.setValue(int(cfg.get("auto_discover_minutes", 5)))
+        self.auto_discover_minutes.setEnabled(self.auto_discover.isChecked())
         self.member_limit.setValue(int(cfg.get("member_limit", 24)))
 
         _set_data(self.click_action, cfg.get("click_action"))
@@ -633,6 +717,8 @@ class SettingsDialog(QDialog):
         return {
             "show_roots": self.show_roots.isChecked(),
             "resolve_member_ips": self.resolve_ips.isChecked(),
+            "auto_discover": self.auto_discover.isChecked(),
+            "auto_discover_minutes": self.auto_discover_minutes.value(),
             "member_limit": self.member_limit.value(),
 
             "click_action": self.click_action.currentData(),
@@ -738,6 +824,7 @@ class SettingsDialog(QDialog):
         self._fill_networks(snap)
         self._fill_members()
         self._sync_scan_button()
+        self._sync_central()
 
     def _refresh_firewall(self) -> None:
         fw = self.monitor.fw
@@ -807,10 +894,17 @@ class SettingsDialog(QDialog):
             path = ("controller" if mem["controller"]
                     else "root" if mem["role"] in ("PLANET", "MOON")
                     else "direct" if mem["direct"]
-                    else "relayed" if mem["reachable"] else "unreachable")
+                    else "relayed" if mem["reachable"] else "no path")
+            if mem["online"]:
+                status = "online"
+            else:
+                ago = roster.fmt_ago(mem.get("last_seen", 0.0))
+                status = f"offline, seen {ago}" if ago else "offline"
             values.append([
-                mem["ip"] or "-",
+                mem.get("name") or "-",
+                ", ".join(mem.get("ips") or []) or mem["ip"] or "-",
                 mem["address"],
+                status,
                 "-" if mem["latency"] < 0 else f"{mem['latency']} ms",
                 path,
                 mem["version"] or "-",

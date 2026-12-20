@@ -19,7 +19,7 @@ from pathlib import Path
 from PySide6.QtCore import QByteArray, QObject, QTimer, QUrl, Signal
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-from . import system
+from . import roster, system
 from .config import TOKEN_FILE
 
 DEFAULT_PORT = 9993
@@ -354,23 +354,32 @@ class SubnetScan(QObject):
     def busy(self) -> bool:
         return self._busy
 
-    def start(self, networks: list[dict]) -> bool:
-        """False if a scan is already running."""
+    def start(self, networks: list[dict], hosts: dict | None = None) -> bool:
+        """False if a scan is already running.
+
+        hosts, if given, is {interface: [ip, ...]}: ping just those instead of
+        sweeping whole subnets (members the controller says are online).
+        """
         if self._busy:
             return False
         self._busy = True
         nets = [dict(n) for n in networks]
         label = ", ".join(n.get("name") or n.get("nwid", "") for n in nets)
-        threading.Thread(target=self._run, args=(nets, label), daemon=True).start()
+        threading.Thread(target=self._run, args=(nets, label, dict(hosts or {})),
+                         daemon=True).start()
         return True
 
-    def _run(self, nets: list[dict], label: str) -> None:
+    def _run(self, nets: list[dict], label: str, hosts: dict) -> None:
         total = 0
-        for net in nets:
-            try:
-                total += scan_subnet(net)
-            except Exception:                            # noqa: BLE001
-                pass
+        try:
+            if hosts:
+                for iface, ips in hosts.items():
+                    total += ping_hosts(iface, ips)
+            else:
+                for net in nets:
+                    total += scan_subnet(net)
+        except Exception:                                # noqa: BLE001
+            pass
         self._done.emit(total, label)
 
     def _finish(self, total: int, label: str) -> None:
@@ -398,6 +407,7 @@ class ZeroTierMonitor(QObject):
         self.fw.changed.connect(self.changed)
         self.scanner = SubnetScan(self)
         self.scanner.finished.connect(lambda *_: self.poll_peers())
+        self.central = roster.CentralApi(cfg, self)
 
         self.unit = str(cfg.get("service_name", "zerotier-one.service"))
         self.installed = False
@@ -414,9 +424,20 @@ class ZeroTierMonitor(QObject):
         self.peers: list[dict] = []
 
         self._state = "stopped"
-        self._member_keys: set[str] = set()
+        self._member_keys: set = set()
         self._members: dict[str, list[dict]] = {}
         self._neigh: dict[str, str] = {}
+        # The member list from the controller (Central or this machine), per
+        # network: {nwid: {address: record}}, plus where it came from and why
+        # it could not be had.
+        self._roster: dict[str, dict[str, dict]] = {}
+        self.roster_source: dict[str, str] = {}
+        self.roster_error: dict[str, str] = {}
+        # Who was seen on which network and when, so a member that went quiet
+        # is listed as offline instead of vanishing: {nwid: {address: info}}.
+        self._seen: dict[str, dict[str, dict]] = {}
+        self._ip_cache: dict[str, str] = {}      # MAC -> last IP the kernel knew
+        self._ok_nets: set[str] = set()
         self._lan: list[tuple[str, str]] = []
         self._local: tuple[float, dict] = (0.0, {})
         self._api_paused = False
@@ -429,19 +450,26 @@ class ZeroTierMonitor(QObject):
         self._api_timer.timeout.connect(self.poll_status)
         self._peer_timer = QTimer(self)
         self._peer_timer.timeout.connect(self.poll_peers)
+        self._roster_timer = QTimer(self)
+        self._roster_timer.timeout.connect(self.poll_roster)
+        self._discover_timer = QTimer(self)
+        self._discover_timer.timeout.connect(lambda: self.discover())
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> None:
         self.reload_token()
+        self.reload_central()
         self.reload_intervals()
         self.poll_service()
         self.poll_status()
         self.poll_peers()
 
     def shutdown(self) -> None:
-        for t in (self._svc_timer, self._api_timer, self._peer_timer):
+        for t in (self._svc_timer, self._api_timer, self._peer_timer,
+                  self._roster_timer, self._discover_timer):
             t.stop()
         self.api.quiesce()
+        self.central.quiesce()
 
     def reload_intervals(self) -> None:
         self.unit = str(self.cfg.get("service_name", "zerotier-one.service"))
@@ -450,6 +478,16 @@ class ZeroTierMonitor(QObject):
             return
         self._api_timer.start(max(500, int(self.cfg.get("status_poll_ms", 2000))))
         self._peer_timer.start(max(1000, int(self.cfg.get("peer_poll_ms", 5000))))
+        self._roster_timer.start(max(15000, int(self.cfg.get("roster_poll_ms", 60000))))
+        if self.cfg.get("auto_discover", True):
+            minutes = max(1, int(self.cfg.get("auto_discover_minutes", 5)))
+            self._discover_timer.start(minutes * 60000)
+        else:
+            self._discover_timer.stop()
+
+    def reload_central(self) -> None:
+        self.central.configure(roster.read_central_token())
+        self.roster_error = {}
 
     # ------------------------------------------------ getting out of the way
     def watch_privileged(self, priv) -> None:
@@ -474,6 +512,7 @@ class ZeroTierMonitor(QObject):
         self._api_paused = True
         self._api_timer.stop()
         self._peer_timer.stop()
+        self._roster_timer.stop()
         self.api.quiesce()
 
     def resume_api(self) -> None:
@@ -482,6 +521,7 @@ class ZeroTierMonitor(QObject):
         self._api_paused = False
         self._api_timer.start(max(500, int(self.cfg.get("status_poll_ms", 2000))))
         self._peer_timer.start(max(1000, int(self.cfg.get("peer_poll_ms", 5000))))
+        self._roster_timer.start(max(15000, int(self.cfg.get("roster_poll_ms", 60000))))
         self.poll_status()
         self.poll_peers()
 
@@ -577,6 +617,7 @@ class ZeroTierMonitor(QObject):
                 after = {n.get("nwid", ""): n.get("status", "") for n in data}
                 if before != after:
                     self.networksChanged.emit()
+                    self._networks_moved()
             else:
                 self.api_error = err
             self._settle()
@@ -609,7 +650,127 @@ class ZeroTierMonitor(QObject):
         for iface in ifaces:
             table.update(system.neighbours(iface))
         self._neigh = table
+        # Neighbour entries expire after a few quiet minutes; the MAC -> IP
+        # pairing of a ZeroTier member does not change, so keep it.
+        self._ip_cache.update(table)
         self._settle()
+
+    # ------------------------------------------------------- member roster
+    def _networks_moved(self) -> None:
+        """A network was joined, left, or changed status."""
+        ok = {n.get("nwid", "") for n in self.networks if n.get("status") == "OK"}
+        fresh = ok - self._ok_nets
+        gone = self._ok_nets - ok
+        self._ok_nets = ok
+        for nwid in gone:
+            self._roster.pop(nwid, None)
+            self.roster_source.pop(nwid, None)
+            self.roster_error.pop(nwid, None)
+            self._seen.pop(nwid, None)
+        if fresh:
+            self.poll_roster()
+            if self.cfg.get("auto_discover", True):
+                # Give the interface a moment to get its address first.
+                QTimer.singleShot(4000, lambda f=set(fresh): self.discover(f))
+
+    def discover(self, only: set | None = None) -> bool:
+        """Ping our own subnets in the background so members turn into peers.
+
+        zerotier-one only lists nodes it has exchanged packets with. An ARP
+        request for each address of the subnet we were given is what makes the
+        others answer - ICMP blocked on their side or not.
+        """
+        if self.scanner.busy or self._api_paused or not self.running:
+            return False
+        nets = [n for n in self.networks
+                if n.get("status") == "OK" and n.get("assignedAddresses")
+                and (only is None or n.get("nwid") in only)]
+        if not nets:
+            return False
+        return self.scanner.start(nets)
+
+    def poll_roster(self) -> None:
+        """Fetch the full member list of each network from its controller."""
+        if self._api_paused or not self.api.ready or not self.api_ok:
+            return
+        me = self.status.get("address", "")
+        for net in self.networks:
+            nwid = net.get("nwid", "")
+            if not nwid or net.get("status") != "OK":
+                continue
+            if me and self.controller_of(nwid) == me:
+                self._roster_from_controller(nwid)
+            elif self.central.ready:
+                self.central.members(
+                    nwid, lambda ok, members, err, n=nwid: self._got_roster(
+                        n, "central", ok, members, err))
+            else:
+                self._roster.pop(nwid, None)
+                self.roster_source.pop(nwid, None)
+                self.roster_error.pop(nwid, None)
+
+    def _roster_from_controller(self, nwid: str) -> None:
+        """This machine is the controller: ask its own controller API."""
+        def got_list(ok: bool, data, err: str) -> None:
+            if not ok or not isinstance(data, dict):
+                self._got_roster(nwid, "controller", False, {}, err)
+                return
+            ids = [i for i in data if isinstance(i, str) and len(i) == NODE_LEN][:1000]
+            if not ids:
+                self._got_roster(nwid, "controller", True, {}, "")
+                return
+            found: dict[str, dict] = {}
+            left = [len(ids)]
+
+            def got_member(ok_: bool, member, _e: str) -> None:
+                rec = roster.normalise_controller(member) if ok_ else None
+                if rec:
+                    found[rec["address"]] = rec
+                left[0] -= 1
+                if left[0] == 0:
+                    self._got_roster(nwid, "controller", True, found, "")
+
+            for mid in ids:
+                self.api.get(f"/controller/network/{nwid}/member/{mid}", got_member)
+
+        self.api.get(f"/controller/network/{nwid}/member", got_list)
+
+    def _got_roster(self, nwid: str, source: str, ok: bool,
+                    members: dict, err: str) -> None:
+        if nwid not in {n.get("nwid") for n in self.networks}:
+            return
+        if ok:
+            self._roster[nwid] = members
+            self.roster_source[nwid] = source
+            self.roster_error.pop(nwid, None)
+            self._ping_listed(nwid)
+        else:
+            self.roster_error[nwid] = err
+            if source == "central" and "rejected" in err:
+                self._roster.pop(nwid, None)
+        self._settle()
+
+    def _ping_listed(self, nwid: str) -> None:
+        """Ping the members the controller lists as online but we have no path to.
+
+        Cheaper than a sweep, and it also works on subnets too big to sweep.
+        """
+        if not self.cfg.get("auto_discover", True) or self.scanner.busy:
+            return
+        net = next((n for n in self.networks if n.get("nwid") == nwid), None)
+        if not net or not net.get("portDeviceName") or not net.get("assignedAddresses"):
+            return
+        reachable = {m["address"] for m in self.members_of(net) if m["reachable"]}
+        controller_here = self.roster_source.get(nwid) == "controller"
+        targets = []
+        for addr, rec in self._roster.get(nwid, {}).items():
+            if addr in reachable or not rec["authorized"]:
+                continue
+            if not controller_here and not roster.seen_recently(rec["last_seen"]):
+                continue
+            targets += [ip for ip in rec["ips"] if "." in ip]
+        if targets:
+            self.scanner.start([net], {net["portDeviceName"]: targets[:256]})
 
     # ------------------------------------------------------------------ state
     def state(self) -> str:
@@ -650,7 +811,7 @@ class ZeroTierMonitor(QObject):
         # tooltip, the badge and the snapshot all ask, and they ask often.
         self._members = {n.get("nwid", ""): self._compute_members(n)
                          for n in self.networks if n.get("nwid")}
-        keys = {m["key"] for ms in self._members.values() for m in ms}
+        keys = {(m["key"], m["online"]) for ms in self._members.values() for m in ms}
         if keys != self._member_keys:
             self._member_keys = keys
             if not self._first_pass:
@@ -669,13 +830,21 @@ class ZeroTierMonitor(QObject):
         return self._compute_members(network)
 
     def _compute_members(self, network: dict) -> list[dict]:
-        """Everyone else zerotier-one can currently see on this network.
+        """Everyone on this network, online or not, as far as can be known.
 
-        The local API lists VL1 peers globally, not per network, so two things
-        decide who belongs here: a MAC in the neighbour table that maps back to
-        a peer proves it, and when only one network is joined every leaf peer
-        must be on it. Roots and the network's own controller are dropped
-        unless the user asked to see them.
+        Three sources, merged by node address:
+
+        * the controller's member list (ZeroTier Central with a token, or this
+          machine's own controller): the whole membership, names included,
+          and for Central when each member last checked in;
+        * the local API's peers - VL1, global, not per network - placed on
+          this network when the neighbour table maps their MAC back to it, or
+          when only one network is joined so every leaf peer must be on it;
+        * members seen here before, kept for a while as offline instead of
+          disappearing the moment their peer entry ages out.
+
+        Roots and the network's controller are dropped unless the user asked
+        to see them (or the controller is a member itself).
         """
         nwid = network.get("nwid", "")
         if not nwid:
@@ -684,45 +853,99 @@ class ZeroTierMonitor(QObject):
         me = self.status.get("address", "")
         show_roots = bool(self.cfg.get("show_roots", False))
         only_network = len(self.networks) == 1
+        listed = self._roster.get(nwid, {})
+        source = self.roster_source.get(nwid, "")
+        seen = self._seen.setdefault(nwid, {})
+        now = time.time()
+        remember = max(0, int(self.cfg.get("remember_members_minutes", 60))) * 60
+        peers = {p.get("address", ""): p for p in self.peers if isinstance(p, dict)}
+
+        order: list[str] = []
+        for addr in list(peers) + list(listed) + list(seen):
+            if addr and addr not in order:
+                order.append(addr)
 
         out: list[dict] = []
-        for peer in self.peers:
-            addr = peer.get("address", "")
-            if not addr or addr == me:
+        for addr in order:
+            if addr == me:
                 continue
-            role = peer.get("role", "LEAF")
+            peer = peers.get(addr)
+            rec = listed.get(addr)
+            if rec and (rec["hidden"] or not rec["authorized"]):
+                continue
+            role = peer.get("role", "LEAF") if peer else "LEAF"
             is_root = role in ("PLANET", "MOON")
             if is_root and not show_roots:
                 continue
-            if addr == controller and not show_roots:
+            if addr == controller and not show_roots and not rec:
                 continue
 
             mac = mac_for(nwid, addr)
             ip = self._neigh.get(mac, "")
-            if not (ip or only_network or is_root or addr == controller):
+            belongs = bool(ip or rec or addr in seen) or bool(
+                peer and (only_network or is_root or addr == controller))
+            if not belongs:
                 continue
 
-            paths = [p for p in peer.get("paths", []) if p.get("active")]
+            paths = [p for p in (peer or {}).get("paths", []) if p.get("active")]
             preferred = next((p for p in paths if p.get("preferred")), None)
             endpoint = (preferred or (paths[0] if paths else {})).get("address", "")
-            latency = peer.get("latency", -1)
+            latency = (peer or {}).get("latency", -1)
+            latency = latency if isinstance(latency, int) else -1
+            reachable = bool(peer) and bool(paths) and latency >= 0
+
+            listed_seen = rec["last_seen"] if rec else 0.0
+            # zerotier-one drops a peer it has not received from for 500 s
+            # (ZT_PEER_ACTIVITY_TIMEOUT), so one that is still listed has
+            # spoken lately - relayed through a root if it has no path of its
+            # own. Members also check in with their controller every 60 s
+            # (ZT_NETWORK_AUTOCONF_DELAY), which is what Central's lastSeen is.
+            online = reachable or bool(peer) or (
+                source == "central" and roster.seen_recently(listed_seen, now))
+            if online:
+                seen[addr] = {"t": now}
+            last_here = seen.get(addr, {}).get("t", 0.0)
+            if not (online or peer or rec):
+                if now - last_here > remember:
+                    seen.pop(addr, None)
+                    continue
+
+            ips = list(rec["ips"]) if rec else []
+            if not ip:
+                ip = self._ip_cache.get(mac, "") or next((i for i in ips if "." in i), "")
+            if ip and ip not in ips:
+                ips.insert(0, ip)
+
             out.append({
                 "key": f"{nwid}:{addr}",
                 "address": addr,
                 "ip": ip,
+                "ips": ips,
                 "mac": mac,
+                "name": rec["name"] if rec else "",
+                "description": rec["description"] if rec else "",
                 "role": role,
                 "controller": addr == controller,
-                "latency": latency if isinstance(latency, int) else -1,
-                "version": _peer_version(peer),
-                "endpoint": endpoint,
-                "direct": bool(paths) and not peer.get("tunneled", False),
-                "reachable": bool(paths) and latency is not None and latency >= 0,
+                "latency": latency,
+                "version": _peer_version(peer or {}) or (rec["version"] if rec else ""),
+                "endpoint": endpoint or (rec["physical"] if rec and not peer else ""),
+                "direct": bool(paths) and not (peer or {}).get("tunneled", False),
+                "reachable": reachable,
+                "online": online,
+                "listed": bool(rec),
+                "source": source if rec else "peer",
+                "last_seen": max(last_here, listed_seen),
             })
 
-        out.sort(key=lambda m: (not m["reachable"], m["ip"] == "",
-                                _ip_key(m["ip"]), m["address"]))
+        out.sort(key=lambda m: (not m["online"], not m["reachable"], m["ip"] == "",
+                                _ip_key(m["ip"]), m["name"].lower(), m["address"]))
         return out
+
+    def listed_count(self, nwid: str) -> int:
+        """How many members the controller's list has for a network."""
+        me = self.status.get("address", "")
+        return sum(1 for addr, rec in self._roster.get(nwid, {}).items()
+                   if rec["authorized"] and not rec["hidden"] and addr != me)
 
     def all_members(self) -> list[dict]:
         seen, out = set(), []
@@ -735,7 +958,8 @@ class ZeroTierMonitor(QObject):
         return out
 
     def member_count(self) -> int:
-        return sum(1 for m in self.all_members() if m["reachable"])
+        """Other members online right now, on any network."""
+        return sum(1 for m in self.all_members() if m["online"])
 
     # ------------------------------------------------------------ addresses
     def my_addresses(self) -> dict:
@@ -893,6 +1117,19 @@ def _ip_key(ip: str):
         return (999,)
 
 
+def ping_hosts(iface: str, hosts: list[str], timeout: float = 2.0) -> int:
+    """Ping a list of addresses once each, out of one interface."""
+    hosts = [h for h in dict.fromkeys(hosts) if h]
+    if not hosts:
+        return 0
+    base = ["ping", "-c", "1", "-W", "1", "-n", "-q"]
+    if iface:
+        base += ["-I", iface]
+    with ThreadPoolExecutor(max_workers=min(64, len(hosts))) as pool:
+        list(pool.map(lambda h: system.run(base + [h], timeout=timeout + 1.0), hosts))
+    return len(hosts)
+
+
 def scan_subnet(network: dict, timeout: float = 2.0) -> int:
     """Ping every address in our own managed /24 so the ARP table fills up.
 
@@ -911,16 +1148,4 @@ def scan_subnet(network: dict, timeout: float = 2.0) -> int:
             continue
         mine = str(ipaddress.ip_interface(addr).ip)
         targets += [str(h) for h in net.hosts() if str(h) != mine]
-    if not targets:
-        return 0
-
-    base = ["ping", "-c", "1", "-W", "1", "-n", "-q"]
-    if iface:
-        base += ["-I", iface]
-
-    def ping(host: str) -> None:
-        system.run(base + [host], timeout=timeout + 1.0)
-
-    with ThreadPoolExecutor(max_workers=64) as pool:
-        list(pool.map(ping, targets))
-    return len(targets)
+    return ping_hosts(iface, targets, timeout)

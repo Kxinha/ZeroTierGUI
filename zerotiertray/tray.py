@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QSystemTrayIcon,
 )
 
-from . import icons, system, update_ui, updates, zt
+from . import icons, roster, system, update_ui, updates, zt
 from . import __version__
 from .config import APP_NAME, CONFIG_FILE, PROJECT_URL, STATES
 
@@ -35,17 +35,27 @@ def fmt_latency(ms: int) -> str:
     return "no route yet" if ms is None or ms < 0 else f"{ms} ms"
 
 
+def member_status(m: dict) -> str:
+    """Online / offline, and how we know."""
+    if m["reachable"]:
+        return fmt_latency(m["latency"]) + ("" if m["direct"] else ", relayed")
+    if m["online"]:
+        return "online, no direct path yet"
+    ago = roster.fmt_ago(m.get("last_seen", 0.0))
+    return f"offline, seen {ago}" if ago else "offline"
+
+
 def member_line(m: dict) -> str:
-    bits = [m["ip"] or m["address"]]
+    mark = "\u25cf" if m["online"] else "\u25cb"           # filled / hollow dot
+    bits = [f"{mark} {m['name']}" if m.get("name") else mark]
+    bits.append(m["ip"] or m["address"])
     if m["ip"]:
         bits.append(m["address"])
-    bits.append(fmt_latency(m["latency"]))
+    bits.append(member_status(m))
     if m["controller"]:
         bits.append("controller")
     elif m["role"] in ("PLANET", "MOON"):
         bits.append("root")
-    elif not m["direct"]:
-        bits.append("relayed")
     return "  ·  ".join(bits)
 
 
@@ -339,7 +349,7 @@ class ZeroTierTray(QObject):
             lines.append("Not joined to any network.")
         elif snap["member_count"]:
             lines.append(f"{snap['member_count']} other "
-                         f"{'member' if snap['member_count'] == 1 else 'members'} reachable")
+                         f"{'member' if snap['member_count'] == 1 else 'members'} online")
         public = self.monitor.public_ip()
         if public:
             lines.append(f"Public IP: {public}")
@@ -541,8 +551,8 @@ class ZeroTierTray(QObject):
 
             def title(_s, menu=people, n=nwid) -> None:
                 current = self.monitor.members_of({"nwid": n})
-                reach = sum(1 for x in current if x["reachable"])
-                menu.setTitle(f"Members ({reach} of {len(current)} reachable)")
+                live = sum(1 for x in current if x["online"])
+                menu.setTitle(f"Members ({live} of {len(current)} online)")
             self._live_items.append(title)
 
             for mem in members[:limit]:
@@ -556,8 +566,12 @@ class ZeroTierTray(QObject):
             people.addAction("Scan the network for members",
                              lambda _c=False, n=net: self._scan(n))
         else:
-            none = sub.addAction("No other members seen")
+            none = sub.addAction("No other members seen yet")
             none.setEnabled(False)
+            if not self.monitor.central.ready and \
+                    self.monitor.roster_source.get(nwid) != "controller":
+                hint = sub.addAction("Show every member: add a ZeroTier Central token...")
+                hint.triggered.connect(self._open_members_settings)
             sub.addAction("Scan the network for members",
                           lambda _c=False, n=net: self._scan(n))
 
@@ -678,6 +692,10 @@ class ZeroTierTray(QObject):
 
     def _set_boot(self, enabled: bool) -> None:
         self._privileged(["enable" if enabled else "disable"])
+
+    def _open_members_settings(self) -> None:
+        self.open_settings()
+        self.settings_dialog.tabs.setCurrentWidget(self.settings_dialog.members_tab)
 
     def _open_firewall_settings(self) -> None:
         self.open_settings()
@@ -935,7 +953,7 @@ class ZeroTierTray(QObject):
         if self.cfg.get("notify_on_member", False):
             n = self.monitor.member_count()
             self._notify(APP_NAME,
-                         f"{n} other {'member' if n == 1 else 'members'} reachable.")
+                         f"{n} other {'member' if n == 1 else 'members'} online.")
         self.refresh()
 
     def _warn(self, title: str, text: str) -> None:

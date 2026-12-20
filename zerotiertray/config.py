@@ -18,6 +18,10 @@ CONFIG_FILE = CONFIG_DIR / "config.json"
 # tray can talk to the local API without asking for a password every poll.
 TOKEN_FILE = CONFIG_DIR / "authtoken.secret"
 
+# An optional ZeroTier Central API token, so the full member list of a network
+# made at my.zerotier.com can be shown. Its own 0600 file, never config.json.
+CENTRAL_TOKEN_FILE = CONFIG_DIR / "central-token"
+
 # ZeroTier's own brand orange, straight from artwork/logo.html upstream.
 ZT_ORANGE = "#ffb354"
 
@@ -39,6 +43,12 @@ DEFAULTS: dict = {
     "show_roots": False,             # list ZeroTier's own roots as members too
     "member_limit": 24,              # how many to put in the menu
     "resolve_member_ips": True,      # map peers to managed IPs via the ARP table
+    "auto_discover": True,           # ping our own subnet now and then so peers show up
+    "auto_discover_minutes": 5,
+    "remember_members_minutes": 60,  # keep listing a member this long after it went quiet
+    "roster_poll_ms": 60000,         # member list from Central / our own controller
+    "central_url_v1": "",            # "" = https://api.zerotier.com/api/v1
+    "central_url_v2": "",            # "" = https://central.zerotier.com/api/v2
 
     # ---------------- behaviour ----------------
     "show_addresses_in_menu": True,  # my IP at the top of the menu
